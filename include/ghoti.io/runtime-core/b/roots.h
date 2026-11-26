@@ -163,15 +163,16 @@ typedef struct GRCORE_RootSource {
 
 /** @brief The initialiser of a root source with the collector's default
  *   codec: `GRCORE_ROOT_SOURCE_INIT(name, enumerate)`. Begins with
- *   `sizeof(GRCORE_RootSource)`. */
-#define GRCORE_ROOT_SOURCE_INIT(name, enumerate_fn)                         \
-  { sizeof(GRCORE_RootSource), name, enumerate_fn, NULL }
+ *   `sizeof(GRCORE_RootSource)`. `enumerate` is variadic to the macro, so a
+ *   C++ lambda whose body holds commas may be written in place. */
+#define GRCORE_ROOT_SOURCE_INIT(name, ...)                                  \
+  { sizeof(GRCORE_RootSource), name, __VA_ARGS__, NULL }
 
 /** @brief The initialiser of a root source whose precise slots are decoded by
  *   a codec of its own: `GRCORE_ROOT_SOURCE_INIT_CODEC(name, enumerate,
  *   &codec)`. The codec must outlive the source. */
-#define GRCORE_ROOT_SOURCE_INIT_CODEC(name, enumerate_fn, codec_ptr)        \
-  { sizeof(GRCORE_RootSource), name, enumerate_fn, codec_ptr }
+#define GRCORE_ROOT_SOURCE_INIT_CODEC(name, ...)                            \
+  { sizeof(GRCORE_RootSource), name, __VA_ARGS__ }
 
 /** @brief Whether a root source's `size` covers a member, so that reading it
  *   is defined. */

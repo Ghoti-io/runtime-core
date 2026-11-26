@@ -169,6 +169,28 @@ TEST(RootSourceCodec, ASourceCompiledBeforeTheMemberExistedHasNoCodecAndStaysVal
   EXPECT_EQ(grcore_root_source_codec(s), nullptr);
 }
 
+TEST(RootSourceSize, ALambdaWhoseBodyHoldsCommasMayBeWrittenInTheInitialiser) {
+  // The macro's `enumerate` must take every token up to its end, commas
+  // included, as it did when the initialiser was a single variadic list.
+  static const GRCORE_RootSource s = GRCORE_ROOT_SOURCE_INIT(
+      "lambda", [](GRCORE_Context *, void *, const GRCORE_RootVisitor * v) {
+        if (v != nullptr) {
+          GRCORE_ConservativeRange r = {0, 0, UINT64_MAX, 0, 0};
+          (void)r;
+        }
+      });
+  static const GRCORE_ValueCodec codec = {0, 0, UINT64_MAX, 0, 0};
+  static const GRCORE_RootSource c = GRCORE_ROOT_SOURCE_INIT_CODEC(
+      "lambda-codec", [](GRCORE_Context *, void *, const GRCORE_RootVisitor *) {
+        int a[2] = {1, 2};
+        (void)a;
+      },
+      &codec);
+  EXPECT_TRUE(grcore_root_source_valid(&s));
+  EXPECT_EQ(grcore_root_source_codec(&s), nullptr);
+  EXPECT_EQ(grcore_root_source_codec(&c), &codec);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
