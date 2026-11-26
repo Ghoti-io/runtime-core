@@ -889,6 +889,23 @@ callback so that the collector's inner loop makes no indirect call per slot.
 `GRCORE_ConservativeRange` keeps carrying its own mask, shift and base and has
 no tag test, since a stack word that fails one is not known to be an integer.
 
+**A codec per slot of the core's own sources.** The guest stack is one source
+and holds frames of every engine, so a codec on the source cannot describe it.
+An engine states its codec on its descriptor (`GRCORE_EngineDescriptor.codec`),
+and during an enumeration the context holds the codec in force
+(`grcore_context_set_root_codec`), which a source sets before it reports a slot
+and puts back afterwards. A collector decodes a precise slot by that codec,
+else the source's, else its default. The guest stack's source sets it for each
+frame's VALUE slots, compiled stack-map slots and `roots` hook; the
+deoptimization reservation keeps the codec beside each converted value, since
+one rebuild spans engines; the cross-heap handle table keeps the codec an entry
+was pinned with (`grcore_handles_pin_codec`). Rejected: a codec in each frame
+header (a cost on every push for a fact that is the engine's), a guest root
+source per engine (frames interleave, so each would walk the whole stack and
+the order of roots would change), and a third visitor callback
+(`GRCORE_RootVisitor` states no size, so an older visitor would be read past
+its end).
+
 **The unwinder (AD-5, AD-18).** `grcore_unwind_to_activation` and
 `grcore_unwind_all` pop frames innermost first, calling the engine's `unwind`
 hook while the frame is still on the stack, leave the deeper activations (which

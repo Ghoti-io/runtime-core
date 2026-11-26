@@ -99,6 +99,8 @@ GRCORE_Result grcore_engine_register(GRCORE_Context * context,
        * a consumer that shifts by the descriptor's own field would be told a
        * defined thing only if the descriptor never held it. */
       (descriptor->decoder.mask != 0 && descriptor->decoder.shift >= 64) ||
+      (grcore_engine_codec(descriptor) != NULL &&
+          !grcore_value_codec_valid(grcore_engine_codec(descriptor))) ||
       !grcore_context_is_owner(context) ||
       grcore_context_state(context) == GRCORE_CONTEXT_RUNNING) {
     return GRCORE_ERR_INVALID;

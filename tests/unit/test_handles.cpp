@@ -867,3 +867,50 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+/* ---- The codec an entry was pinned with (RC-47) -------------------------- */
+
+TEST(Handles, EachEntryIsRootedUnderTheCodecItWasPinnedWith) {
+  static const GRCORE_ValueCodec enc = {0x7, 0x6, ~uint64_t{0x7}, 0, 0};
+  static const GRCORE_ValueCodec wide = {0, 0, ~uint64_t{0}, 64, 0};
+  World w;
+  GRCORE_Context * owner = w.make();
+  GRCORE_HandleHolder h = w.enroll(owner);
+  GRCORE_HandleToken plain = w.pin(owner, h, 100);
+  GRCORE_HandleToken coded = GRCORE_HANDLE_TOKEN_INIT;
+  ASSERT_EQ(grcore_handles_pin_codec(w.table, owner, h, 200, &enc, &coded),
+      GRCORE_OK);
+  GRCORE_HandleToken refused = GRCORE_HANDLE_TOKEN_INIT;
+  EXPECT_EQ(grcore_handles_pin_codec(w.table, owner, h, 300, &wide, &refused),
+      GRCORE_ERR_INVALID);
+  EXPECT_EQ(refused.generation, 0u);
+  EXPECT_EQ(grcore_handles_count(w.table), 2u);
+
+  struct State {
+    GRCORE_Context * ctx;
+    std::vector<std::pair<uint64_t, const GRCORE_ValueCodec *>> seen;
+  } state{owner, {}};
+  GRCORE_RootVisitor v = {};
+  v.user = &state;
+  v.slot = [](void * user, uint64_t * slot) {
+    auto * s = static_cast<State *>(user);
+    s->seen.push_back({*slot, grcore_context_root_codec(s->ctx)});
+  };
+  ASSERT_EQ(grcore_context_enumerate_roots(owner, &v), GRCORE_OK);
+  std::sort(state.seen.begin(), state.seen.end());
+  EXPECT_EQ(state.seen,
+      (std::vector<std::pair<uint64_t, const GRCORE_ValueCodec *>>{
+          {100, nullptr}, {200, &enc}}));
+
+  // A released entry's place is reused without the codec it had.
+  ASSERT_EQ(grcore_handles_release(w.table, coded, owner), GRCORE_HANDLE_LIVE);
+  GRCORE_HandleToken again = w.pin(owner, h, 400);
+  state.seen.clear();
+  ASSERT_EQ(grcore_context_enumerate_roots(owner, &v), GRCORE_OK);
+  for (const auto & entry : state.seen) {
+    EXPECT_EQ(entry.second, nullptr) << entry.first;
+  }
+  EXPECT_EQ(state.seen.size(), 2u);
+  ASSERT_EQ(grcore_handles_release(w.table, plain, owner), GRCORE_HANDLE_LIVE);
+  ASSERT_EQ(grcore_handles_release(w.table, again, owner), GRCORE_HANDLE_LIVE);
+}

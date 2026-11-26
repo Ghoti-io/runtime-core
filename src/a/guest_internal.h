@@ -172,6 +172,10 @@ static inline void (*grcore_engine_roots(const GRCORE_EngineDescriptor * d))(
     GRCORE_Context *, const GRCORE_AbstractFrame *, const GRCORE_RootVisitor *) {
   return GRCORE_ENGINE_DESCRIPTOR_HAS(d, roots) ? d->roots : NULL;
 }
+static inline const GRCORE_ValueCodec * grcore_engine_codec(
+    const GRCORE_EngineDescriptor * d) {
+  return GRCORE_ENGINE_DESCRIPTOR_HAS(d, codec) ? d->codec : NULL;
+}
 static inline void (*grcore_engine_unwind(const GRCORE_EngineDescriptor * d))(
     GRCORE_Context *, const GRCORE_AbstractFrame *) {
   return GRCORE_ENGINE_DESCRIPTOR_HAS(d, unwind) ? d->unwind : NULL;

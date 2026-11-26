@@ -150,6 +150,20 @@ static void visit_range(GRCORE_Context * context, const GRCORE_Stack * stack,
   }
 }
 
+/* Puts the codec of `d`'s value words in force, for the slots about to be
+ * reported. Registration accepted the codec, so this cannot be refused. */
+static void use_codec(GRCORE_Context * context, const GRCORE_EngineDescriptor * d) {
+  (void)grcore_context_set_root_codec(context, grcore_engine_codec(d));
+}
+
+/* A compiled frame, in its own engine's encoding. */
+static void visit_engine_compiled(GRCORE_Context * context,
+    const GRCORE_Stack * stack, const GRCORE_CompiledFrame * cf,
+    const GRCORE_RootVisitor * visitor) {
+  use_codec(context, stack->engines[cf->engine - 1]);
+  visit_compiled(cf, visitor);
+}
+
 /* Every VALUE slot of every frame, innermost frame first, as an address the
  * visitor may write through; the engine's `roots` hook after each frame's
  * slots; then one conservative range per activation that recorded a C
@@ -169,6 +183,7 @@ static void visit_range(GRCORE_Context * context, const GRCORE_Stack * stack,
 static void guest_enumerate(
     GRCORE_Context * context, void * value, const GRCORE_RootVisitor * visitor) {
   GRCORE_Stack * stack = value;
+  const GRCORE_ValueCodec * found = grcore_context_root_codec(context);
   size_t depth = 0;
   size_t remaining = stack->frame_count;
   GRCORE_FrameRef ref = {stack->top};
@@ -191,7 +206,7 @@ static void guest_enumerate(
       if (have_guest && can_pair && index == remaining - 1 &&
           h.engine == cf.engine &&
           h.guest_function == cf.site->guest_function) {
-        visit_compiled(&cf, visitor);
+        visit_engine_compiled(context, stack, &cf, visitor);
         have = next_compiled(&walk, &cf);
         paired = true;
         break;
@@ -200,7 +215,7 @@ static void guest_enumerate(
         break; /* a guest frame above this compiled frame's own */
       }
       if (!have_guest || cf.base_frames >= remaining) {
-        visit_compiled(&cf, visitor);
+        visit_engine_compiled(context, stack, &cf, visitor);
         have = next_compiled(&walk, &cf);
         continue;
       }
@@ -210,6 +225,7 @@ static void guest_enumerate(
       break;
     }
     const GRCORE_EngineDescriptor * d = frame.descriptor;
+    use_codec(context, d);
     if (!paired && visitor->slot != NULL && d->slot_kind != NULL) {
       for (size_t i = 0; i < h.slot_count; i++) {
         if (d->slot_kind(&frame, i) == GRCORE_SLOT_VALUE) {
@@ -231,9 +247,10 @@ static void guest_enumerate(
     }
   }
   while (have) {
-    visit_compiled(&cf, visitor);
+    visit_engine_compiled(context, stack, &cf, visitor);
     have = next_compiled(&walk, &cf);
   }
+  (void)grcore_context_set_root_codec(context, found);
   if (visitor->range == NULL) {
     return;
   }

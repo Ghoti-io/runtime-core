@@ -306,6 +306,18 @@ typedef struct GRCORE_EngineDescriptor {
    *  `function_name`. */
   const char *(*function_name_scoped)(const GRCORE_Context * context,
       GRCORE_EngineId engine, uint64_t function);
+  /** How this engine's value words are decoded when a precise root holds one:
+   *  every VALUE slot of its guest and compiled frames, the slots its `roots`
+   *  hook reports (unless the hook says otherwise,
+   *  ::grcore_context_set_root_codec) and the values it converts during a
+   *  rebuild. It is what lets engines with different value words run frames on
+   *  one collected heap. NULL, and absent in a descriptor whose `size` ends
+   *  before it, mean the collector's default codec. The codec must outlive the
+   *  descriptor's registrations; a codec that is not valid
+   *  (::grcore_value_codec_valid) is refused at registration. It is separate
+   *  from `decoder`, which reads words found by a conservative scan and has no
+   *  tag test. */
+  const GRCORE_ValueCodec * codec;
 } GRCORE_EngineDescriptor;
 
 /**
@@ -318,8 +330,9 @@ typedef struct GRCORE_EngineDescriptor {
 
 /**
  * @brief The initialiser of an engine descriptor without a function-name
- *   callback. Use a full aggregate initializer when supplying trailing
- *   callbacks.
+ *   callback and with no codec of its own. Use a full aggregate initializer
+ *   when supplying trailing callbacks; ::GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC
+ *   when only a codec is added.
  *
  * Expands to a braced initialiser that begins with
  * `sizeof(GRCORE_EngineDescriptor)`, a constant expression in C17 and C++20.
@@ -332,7 +345,13 @@ typedef struct GRCORE_EngineDescriptor {
  * @endcode
  */
 #define GRCORE_ENGINE_DESCRIPTOR_INIT(...) \
-  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL }
+  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL, NULL }
+
+/** @brief ::GRCORE_ENGINE_DESCRIPTOR_INIT with the engine's value codec first:
+ *   `GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(&codec, name, ...)`, the remaining
+ *   arguments being those of the other macro. */
+#define GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(value_codec, ...) \
+  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL, value_codec }
 
 /**
  * @brief Whether a descriptor's `size` covers a member, so that reading it is

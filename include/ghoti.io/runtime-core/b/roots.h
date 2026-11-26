@@ -150,7 +150,9 @@ typedef struct GRCORE_RootSource {
    * written before this member existed keeps its meaning. A source whose
    * codec is not valid (::grcore_value_codec_valid) is refused by
    * ::grcore_context_add_root_source. Read it with ::grcore_root_source_codec.
-   * Conservative ranges carry their own and ignore this.
+   * A source whose slots are in more than one encoding says per slot which
+   * applies (::grcore_context_set_root_codec), and that wins over this.
+   * Conservative ranges carry their own and ignore both.
    */
   const GRCORE_ValueCodec * codec;
 } GRCORE_RootSource;
@@ -268,6 +270,39 @@ GRCORE_API size_t grcore_context_root_source_count(const GRCORE_Context * contex
 GRCORE_API GRCORE_Result grcore_context_root_source(
     const GRCORE_Context * context, size_t index,
     const GRCORE_RootSource ** out_source, void ** out_value);
+
+/**
+ * @brief States the codec of the precise slots a source reports next.
+ *
+ * A root source reports slots in one encoding by naming it in its own struct
+ * (::GRCORE_RootSource). A source whose slots are in several, the guest stack
+ * being one (a frame per engine), says here which applies to the slots it is
+ * about to report. A collector decodes a precise slot by the codec in force
+ * here, else the source's, else its default, reading it in its `slot`
+ * callback (::grcore_context_root_codec).
+ *
+ * It is meaningful only inside an enumeration. A source or an engine's `roots`
+ * hook that changes it puts back what it found before it returns;
+ * ::grcore_context_enumerate_roots clears it around each source, so a
+ * collector that calls `enumerate` itself clears it before each call.
+ *
+ * @param context The context. The caller must own it.
+ * @param codec The codec, which must outlive the enumeration, or NULL for none.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for a NULL context, a non-owner
+ *   or a codec that is not valid (the one in force does not change).
+ */
+GRCORE_API GRCORE_Result grcore_context_set_root_codec(
+    GRCORE_Context * context, const GRCORE_ValueCodec * codec);
+
+/**
+ * @brief The codec in force for the precise slot being reported.
+ *
+ * @param context The context.
+ * @return What ::grcore_context_set_root_codec set, or NULL when nothing is in
+ *   force or the context is NULL.
+ */
+GRCORE_API const GRCORE_ValueCodec * grcore_context_root_codec(
+    const GRCORE_Context * context);
 
 /**
  * @brief Asks every root source for its roots, in the order they were added.

@@ -171,8 +171,15 @@ size_t grcore_deopt_converting_count(const GRCORE_CodeSite * site) {
   return n;
 }
 
+/* A converted value and the encoding it is in, which is its engine's: one
+ * chain rebuild fills cells for frames of several engines. */
+typedef struct ReservationCell {
+  uint64_t value; /* the precise root */
+  const GRCORE_ValueCodec * codec;
+} ReservationCell;
+
 struct GRCORE_DeoptReservation {
-  uint64_t * cells;
+  ReservationCell * cells;
   size_t capacity;  /* cells the rebuild may use: what has been reserved and extended */
   size_t allocated; /* cells `cells` holds, at least `capacity` */
   size_t live;      /* cells a collector is to see: the ones a rebuild is filling */
@@ -180,14 +187,16 @@ struct GRCORE_DeoptReservation {
 
 static void reservation_enumerate(
     GRCORE_Context * context, void * value, const GRCORE_RootVisitor * visitor) {
-  (void)context;
   GRCORE_DeoptReservation * r = value;
   if (visitor->slot == NULL) {
     return;
   }
+  const GRCORE_ValueCodec * found = grcore_context_root_codec(context);
   for (size_t i = 0; i < r->live; i++) {
-    visitor->slot(visitor->user, &r->cells[i]);
+    (void)grcore_context_set_root_codec(context, r->cells[i].codec);
+    visitor->slot(visitor->user, &r->cells[i].value);
   }
+  (void)grcore_context_set_root_codec(context, found);
 }
 
 static const GRCORE_RootSource reservation_source =
@@ -197,7 +206,7 @@ static const GRCORE_RootSource reservation_source =
 GRCORE_Result grcore_deopt_reserve(GRCORE_Context * context, size_t capacity,
     GRCORE_DeoptReservation ** out) {
   if (context == NULL || out == NULL || !grcore_context_is_owner(context) ||
-      capacity > SIZE_MAX / sizeof(uint64_t)) {
+      capacity > SIZE_MAX / sizeof(ReservationCell)) {
     return GRCORE_ERR_INVALID;
   }
   const GRCORE_Allocator * a = engine_allocator(context);
@@ -233,7 +242,7 @@ GRCORE_Result grcore_deopt_reservation_extend(GRCORE_Context * context,
     GRCORE_DeoptReservation * r, size_t cells) {
   if (context == NULL || r == NULL || !grcore_context_is_owner(context) ||
       cells > SIZE_MAX - r->capacity ||
-      r->capacity + cells > SIZE_MAX / sizeof(uint64_t)) {
+      r->capacity + cells > SIZE_MAX / sizeof(ReservationCell)) {
     return GRCORE_ERR_INVALID;
   }
   if (cells == 0) {
@@ -245,11 +254,11 @@ GRCORE_Result grcore_deopt_reservation_extend(GRCORE_Context * context,
      * allocations. A collector reads only `live` cells, which this does not
      * change, so a move of the array is not seen. */
     size_t grown = r->allocated * 2 > want ? r->allocated * 2 : want;
-    if (grown > SIZE_MAX / sizeof(uint64_t)) {
+    if (grown > SIZE_MAX / sizeof(ReservationCell)) {
       grown = want;
     }
     const GRCORE_Allocator * a = engine_allocator(context);
-    uint64_t * cellsp =
+    ReservationCell * cellsp =
         a->realloc_fn(a->ctx, r->cells, grown * sizeof *r->cells);
     if (cellsp == NULL) {
       return GRCORE_ERR_OOM; /* the group's memory has no budget to refuse on */
@@ -327,20 +336,23 @@ GRCORE_Result grcore_deopt_rebuild(GRCORE_Context * context,
   if (need != 0) {
     memset(reservation->cells, 0, need * sizeof *reservation->cells);
   }
+  for (size_t i = 0; i < need; i++) {
+    reservation->cells[i].codec = grcore_engine_codec(d);
+  }
   reservation->live = need;
   size_t k = 0;
   for (size_t i = 0; i < slot_count; i++) {
     const GRCORE_CodeLocation * l = &site->frame_state[i];
     if (converts(l)) {
       d->convert(context, l->representation, word_of(l, frame_base),
-          &reservation->cells[k++]);
+          &reservation->cells[k++].value);
     }
   }
   /* Phase 3: only now are the slots written. */
   k = 0;
   for (size_t i = 0; i < slot_count; i++) {
     if (converts(&site->frame_state[i])) {
-      slots[i] = reservation->cells[k++];
+      slots[i] = reservation->cells[k++].value;
     }
   }
   reservation->live = 0;
@@ -583,9 +595,26 @@ GRCORE_Result grcore_compiled_rebuild(GRCORE_Context * context,
    * never a raw word. */
   if (need != 0) {
     memset(reservation->cells, 0, need * sizeof *reservation->cells);
-    reservation->live = need;
+    /* Each cell takes its frame's codec before any cell is visible, so that a
+     * null word is read as that engine's null too. */
     chain_begin(&c, context, stack, extra);
     size_t cell = 0;
+    for (size_t k = 0; k < n; k++) {
+      (void)chain_next(&c, stack, record, n, &cf, &h, &guest);
+      size_t index = SIZE_MAX;
+      (void)grcore_compiled_guest_index(&cf, &index);
+      if (index >= keep_frames) {
+        continue;
+      }
+      const GRCORE_ValueCodec * codec = grcore_engine_codec(
+          grcore_engine_descriptor(context, cf.engine));
+      for (size_t i = grcore_deopt_converting_count(cf.site); i > 0; i--) {
+        reservation->cells[cell++].codec = codec;
+      }
+    }
+    reservation->live = need;
+    chain_begin(&c, context, stack, extra);
+    cell = 0;
     for (size_t k = 0; k < n; k++) {
       (void)chain_next(&c, stack, record, n, &cf, &h, &guest);
       size_t index = SIZE_MAX;
@@ -597,8 +626,8 @@ GRCORE_Result grcore_compiled_rebuild(GRCORE_Context * context,
         const GRCORE_CodeLocation * l = &cf.site->frame_state[i];
         if (converts(l)) {
           grcore_engine_descriptor(context, cf.engine)->convert(context,
-              l->representation,
-              word_of(l, (const void *)cf.frame_base), &reservation->cells[cell++]);
+              l->representation, word_of(l, (const void *)cf.frame_base),
+              &reservation->cells[cell++].value);
         }
       }
     }
@@ -615,7 +644,7 @@ GRCORE_Result grcore_compiled_rebuild(GRCORE_Context * context,
       uint64_t * slots = guest_slots(stack, guest);
       for (size_t i = 0; i < cf.site->frame_state_count; i++) {
         if (converts(&cf.site->frame_state[i])) {
-          slots[i] = reservation->cells[cell++];
+          slots[i] = reservation->cells[cell++].value;
         }
       }
     }

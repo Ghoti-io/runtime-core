@@ -186,6 +186,9 @@ struct GRCORE_Context {
    *  code reaches members of this struct at offsets the layout descriptor
    *  reports, and a member added in front would move every one of them. */
   uint64_t seed;
+  /** The codec in force during a root enumeration (b/roots.h); after `seed`
+   *  for the same reason `seed` is where it is. */
+  const GRCORE_ValueCodec * root_codec;
 };
 
 /**

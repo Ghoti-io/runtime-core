@@ -1579,3 +1579,37 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+/* ---- The codec in force for a compiled frame (RC-47) -------------------- */
+
+TEST(CompiledRoots, StackMapSlotsAreReportedUnderTheCompiledEnginesCodec) {
+  GRCORE_NEEDS_64BIT_FRAMES();
+  static const GRCORE_ValueCodec enc = {0x7, 0x5, ~uint64_t{0x7}, 0, 0};
+  static GRCORE_EngineDescriptor coded = kAlpha;
+  coded.codec = &enc;
+  CodeHolder held;
+  StackWorld w;
+  GRCORE_EngineId id = 0;
+  ASSERT_EQ(grcore_engine_register(w.ctx, &coded, &id), GRCORE_OK);
+  ASSERT_EQ(held.code.add_to(w.ctx, id), GRCORE_OK);
+  HandStack st(3);
+  std::vector<uintptr_t> bases = st.build(held.code, 0, 3, 0, kOutside);
+  GRCORE_ActivationRef rec = enter(w.stack, GRCORE_ACTIVATION_JIT);
+  ASSERT_EQ(grcore_activation_set_compiled(
+                w.stack, rec, bases[0], held.code.at(0)),
+      GRCORE_OK);
+  struct State {
+    GRCORE_Context * ctx;
+    std::vector<const GRCORE_ValueCodec *> codecs;
+  } state{w.ctx, {}};
+  GRCORE_RootVisitor v = {};
+  v.user = &state;
+  v.slot = [](void * user, uint64_t *) {
+    auto * s = static_cast<State *>(user);
+    s->codecs.push_back(grcore_context_root_codec(s->ctx));
+  };
+  ASSERT_EQ(grcore_context_enumerate_roots(w.ctx, &v), GRCORE_OK);
+  EXPECT_EQ(state.codecs,
+      (std::vector<const GRCORE_ValueCodec *>{&enc, &enc, &enc}));
+  EXPECT_EQ(grcore_context_root_codec(w.ctx), nullptr);
+}

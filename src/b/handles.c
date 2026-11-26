@@ -321,18 +321,20 @@ static uint32_t entry_find(const GRCORE_HandleTable * t, GRCORE_HandleToken k) {
  * for. */
 static void enumerate_roots(
     GRCORE_Context * context, void * value, const GRCORE_RootVisitor * visitor) {
-  (void)context;
   GRCORE_HandleParty * p = value;
   if (visitor->slot == NULL) {
     return;
   }
+  const GRCORE_ValueCodec * found = grcore_context_root_codec(context);
   GRCORE_HandleTable * t = p->table;
   lock(t);
   for (uint32_t i = p->owned_head; i != GRCORE_HANDLE_NONE;
       i = t->entries[i].owned_next) {
+    (void)grcore_context_set_root_codec(context, t->entries[i].codec);
     visitor->slot(visitor->user, &t->entries[i].value);
   }
   unlock(t);
+  (void)grcore_context_set_root_codec(context, found);
 }
 
 static const GRCORE_RootSource kHandleRoots =
@@ -377,7 +379,14 @@ bool grcore_handles_holder_alive(GRCORE_HandleTable * t, GRCORE_HandleHolder h) 
 
 GRCORE_Result grcore_handles_pin(GRCORE_HandleTable * t, GRCORE_Context * owner,
     GRCORE_HandleHolder holder, uint64_t value, GRCORE_HandleToken * out) {
-  if (out == NULL || !caller_ok(t, owner)) {
+  return grcore_handles_pin_codec(t, owner, holder, value, NULL, out);
+}
+
+GRCORE_Result grcore_handles_pin_codec(GRCORE_HandleTable * t,
+    GRCORE_Context * owner, GRCORE_HandleHolder holder, uint64_t value,
+    const GRCORE_ValueCodec * codec, GRCORE_HandleToken * out) {
+  if (out == NULL || !caller_ok(t, owner) ||
+      (codec != NULL && !grcore_value_codec_valid(codec))) {
     return GRCORE_ERR_INVALID;
   }
   lock(t);
@@ -428,6 +437,7 @@ GRCORE_Result grcore_handles_pin(GRCORE_HandleTable * t, GRCORE_Context * owner,
     GRCORE_HandleEntry * e = &t->entries[i];
     memset(e, 0, sizeof *e);
     e->value = value;
+    e->codec = codec;
     e->generation = t->next_generation++;
     e->owner = op;
     e->owner_serial = op->serial;

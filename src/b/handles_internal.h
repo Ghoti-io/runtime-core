@@ -58,6 +58,7 @@ typedef struct GRCORE_HandleParty GRCORE_HandleParty;
  */
 typedef struct GRCORE_HandleEntry {
   uint64_t value;        ///< The owner's root slot. Zero when not rooted.
+  const GRCORE_ValueCodec * codec; ///< How `value` is decoded, or NULL.
   uint64_t generation;   ///< Zero: the entry is free.
   uint64_t owner_serial; ///< The owner's id; kept by a tombstone.
   uint64_t holder_serial;

@@ -150,7 +150,24 @@ GRCORE_Result grcore_context_enumerate_roots(
   size_t count = context->root_count;
   for (size_t i = 0; i < count; i++) {
     GRCORE_RootEntry entry = context->roots[i];
+    context->root_codec = NULL;
     entry.source->enumerate(context, entry.value, visitor);
   }
+  context->root_codec = NULL;
   return GRCORE_OK;
+}
+
+GRCORE_Result grcore_context_set_root_codec(
+    GRCORE_Context * context, const GRCORE_ValueCodec * codec) {
+  if (context == NULL || !grcore_context_owned_by_caller(context) ||
+      (codec != NULL && !grcore_value_codec_valid(codec))) {
+    return GRCORE_ERR_INVALID;
+  }
+  context->root_codec = codec;
+  return GRCORE_OK;
+}
+
+const GRCORE_ValueCodec * grcore_context_root_codec(
+    const GRCORE_Context * context) {
+  return context == NULL ? NULL : context->root_codec;
 }

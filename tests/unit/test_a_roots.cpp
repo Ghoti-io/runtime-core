@@ -288,3 +288,140 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+/* ---- The codec in force for each slot (RC-47) --------------------------- */
+
+namespace {
+
+const GRCORE_ValueCodec kEncOne = {0x7, 0x1, ~uint64_t{0x7}, 0, 0};
+const GRCORE_ValueCodec kEncTwo = {0x7, 0x2, ~uint64_t{0x7}, 0, 0};
+const GRCORE_ValueCodec kEncHook = {0x7, 0x4, ~uint64_t{0x7}, 0, 0};
+
+/* What each precise root was, and the codec a collector would decode it by. */
+struct Coded {
+  std::vector<uint64_t> values;
+  std::vector<const GRCORE_ValueCodec *> codecs;
+  GRCORE_Context * ctx = nullptr;
+};
+
+GRCORE_RootVisitor coded_visitor(Coded * c) {
+  GRCORE_RootVisitor v;
+  v.user = c;
+  v.slot = [](void * user, uint64_t * slot) {
+    auto * s = static_cast<Coded *>(user);
+    s->values.push_back(*slot);
+    s->codecs.push_back(grcore_context_root_codec(s->ctx));
+  };
+  v.range = nullptr;
+  return v;
+}
+
+uint64_t g_hook_word = 0x990;
+
+/* Reports one word in the engine's own encoding, then one in another, and puts
+ * back what it found, as the contract says. */
+void two_encoding_hook(GRCORE_Context * context, const GRCORE_AbstractFrame *,
+    const GRCORE_RootVisitor * visitor) {
+  const GRCORE_ValueCodec * found = grcore_context_root_codec(context);
+  visitor->slot(visitor->user, &g_hook_word);
+  EXPECT_EQ(grcore_context_set_root_codec(context, &kEncHook), GRCORE_OK);
+  visitor->slot(visitor->user, &g_hook_word);
+  EXPECT_EQ(grcore_context_set_root_codec(context, found), GRCORE_OK);
+}
+
+GRCORE_SlotKind value_kind(const GRCORE_AbstractFrame *, size_t) {
+  return GRCORE_SLOT_VALUE;
+}
+
+const GRCORE_EngineDescriptor kCodedOne = GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(
+    &kEncOne, "one", value_kind, nullptr, nullptr,
+    GRCORE_ScopeInterface{nullptr, nullptr, nullptr},
+    GRCORE_ConservativeDecoder{0, 0, 0}, nullptr, nullptr, nullptr, nullptr);
+const GRCORE_EngineDescriptor kCodedTwo = GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(
+    &kEncTwo, "two", value_kind, nullptr, nullptr,
+    GRCORE_ScopeInterface{nullptr, nullptr, nullptr},
+    GRCORE_ConservativeDecoder{0, 0, 0}, two_encoding_hook, nullptr, nullptr,
+    nullptr);
+const GRCORE_EngineDescriptor kUncoded = GRCORE_ENGINE_DESCRIPTOR_INIT(
+    "uncoded", value_kind, nullptr, nullptr,
+    GRCORE_ScopeInterface{nullptr, nullptr, nullptr},
+    GRCORE_ConservativeDecoder{0, 0, 0}, nullptr, nullptr, nullptr, nullptr);
+
+/* A source registered after the guest stack's, to see what is left in force. */
+uint64_t g_after_word = 0x770;
+void after_enumerate(
+    GRCORE_Context *, void *, const GRCORE_RootVisitor * visitor) {
+  visitor->slot(visitor->user, &g_after_word);
+}
+const GRCORE_RootSource kAfter =
+    GRCORE_ROOT_SOURCE_INIT("after", after_enumerate);
+
+} // namespace
+
+TEST(ARoots, EachFramesSlotsAreReportedUnderItsOwnEnginesCodec) {
+  RunWorld w;
+  GRCORE_EngineId one, two, none;
+  ASSERT_EQ(grcore_engine_register(w.ctx, &kCodedOne, &one), GRCORE_OK);
+  ASSERT_EQ(grcore_engine_register(w.ctx, &kCodedTwo, &two), GRCORE_OK);
+  ASSERT_EQ(grcore_engine_register(w.ctx, &kUncoded, &none), GRCORE_OK);
+  ASSERT_EQ(grcore_context_add_root_source(w.ctx, &kAfter, nullptr), GRCORE_OK);
+  GRCORE_Stack * s = grcore_context_stack(w.ctx);
+  // Outermost to innermost, interleaved.
+  push_numbered(s, one, 1, 1);
+  push_numbered(s, two, 1, 2);
+  push_numbered(s, none, 1, 3);
+  push_numbered(s, one, 1, 4);
+  Coded seen;
+  seen.ctx = w.ctx;
+  GRCORE_RootVisitor v = coded_visitor(&seen);
+  ASSERT_EQ(grcore_context_enumerate_roots(w.ctx, &v), GRCORE_OK);
+  EXPECT_EQ(seen.values,
+      (std::vector<uint64_t>{40, 30, 20, 0x990, 0x990, 10, 0x770}));
+  EXPECT_EQ(seen.codecs,
+      (std::vector<const GRCORE_ValueCodec *>{&kEncOne, nullptr, &kEncTwo,
+          &kEncTwo, &kEncHook, &kEncOne, nullptr}));
+  // Nothing stays in force once the walk is over.
+  EXPECT_EQ(grcore_context_root_codec(w.ctx), nullptr);
+}
+
+TEST(ARoots, TheGuestSourcePutsBackTheCodecItFound) {
+  // A collector that walks the sources itself (runtime-heap does) calls
+  // `enumerate` without the core around it.
+  RunWorld w;
+  GRCORE_EngineId one;
+  ASSERT_EQ(grcore_engine_register(w.ctx, &kCodedOne, &one), GRCORE_OK);
+  push_numbered(grcore_context_stack(w.ctx), one, 1, 1);
+  const GRCORE_RootSource * source = nullptr;
+  void * value = nullptr;
+  ASSERT_EQ(grcore_context_root_source(w.ctx, 0, &source, &value), GRCORE_OK);
+  Coded seen;
+  seen.ctx = w.ctx;
+  GRCORE_RootVisitor v = coded_visitor(&seen);
+  ASSERT_EQ(grcore_context_set_root_codec(w.ctx, &kEncHook), GRCORE_OK);
+  source->enumerate(w.ctx, value, &v);
+  EXPECT_EQ(seen.codecs, std::vector<const GRCORE_ValueCodec *>{&kEncOne});
+  EXPECT_EQ(grcore_context_root_codec(w.ctx), &kEncHook);
+  ASSERT_EQ(grcore_context_set_root_codec(w.ctx, nullptr), GRCORE_OK);
+}
+
+TEST(ARoots, AnInvalidCodecIsRefusedAndNothingChanges) {
+  static const GRCORE_ValueCodec wide = {0, 0, ~uint64_t{0}, 64, 0};
+  static const GRCORE_EngineDescriptor bad = GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(
+      &wide, "bad", nullptr, nullptr, nullptr,
+      GRCORE_ScopeInterface{nullptr, nullptr, nullptr},
+      GRCORE_ConservativeDecoder{0, 0, 0}, nullptr, nullptr, nullptr, nullptr);
+  RunWorld w;
+  GRCORE_EngineId id = 0;
+  EXPECT_EQ(grcore_engine_register(w.ctx, &bad, &id), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_engine_count(w.ctx), 0u);
+  ASSERT_EQ(grcore_context_set_root_codec(w.ctx, &kEncOne), GRCORE_OK);
+  EXPECT_EQ(grcore_context_set_root_codec(w.ctx, &wide), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_root_codec(w.ctx), &kEncOne);
+  EXPECT_EQ(grcore_context_set_root_codec(nullptr, &kEncOne), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_root_codec(nullptr), nullptr);
+  std::thread([&] {
+    EXPECT_EQ(grcore_context_set_root_codec(w.ctx, nullptr), GRCORE_ERR_INVALID);
+  }).join();
+  EXPECT_EQ(grcore_context_root_codec(w.ctx), &kEncOne);
+  ASSERT_EQ(grcore_context_set_root_codec(w.ctx, nullptr), GRCORE_OK);
+}

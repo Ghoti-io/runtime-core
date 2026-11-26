@@ -596,3 +596,93 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+/* ---- The codec of a converted value waiting in a cell (RC-47) ----------- */
+
+namespace {
+
+const GRCORE_ValueCodec kConvEnc = {0x7, 0x3, ~uint64_t{0x7}, 0, 0};
+std::vector<const GRCORE_ValueCodec *> g_cell_codecs;
+
+/* Converts as kConv does, then asks the reservation's source for its roots, as
+ * a collector at a GC point inside the conversion would. */
+void observing_convert(GRCORE_Context * context, GRCORE_Representation rep,
+    uint64_t raw, uint64_t * out_root) {
+  conv_convert(context, rep, raw, out_root);
+  GRCORE_RootVisitor v = {};
+  v.user = context;
+  v.slot = [](void * user, uint64_t *) {
+    g_cell_codecs.push_back(
+        grcore_context_root_codec(static_cast<GRCORE_Context *>(user)));
+  };
+  for (size_t i = 0; i < grcore_context_root_source_count(context); i++) {
+    const GRCORE_RootSource * source = nullptr;
+    void * value = nullptr;
+    ASSERT_EQ(grcore_context_root_source(context, i, &source, &value), GRCORE_OK);
+    if (std::string(source->name) == "runtime-core.deopt-reservation") {
+      source->enumerate(context, value, &v);
+      EXPECT_EQ(grcore_context_root_codec(context), nullptr);
+    }
+  }
+}
+
+const GRCORE_EngineDescriptor * coded_converter() {
+  static GRCORE_EngineDescriptor d = kConv;
+  d.convert = observing_convert;
+  d.codec = &kConvEnc;
+  return &d;
+}
+
+} // namespace
+
+TEST(ChainRebuild, ACellAwaitingItsSlotIsReportedUnderItsFramesEnginesCodec) {
+  GRCORE_NEEDS_64BIT_FRAMES();
+  CodeHolder held(false);
+  held.code.state[2].representation = GRCORE_REPR_I32;
+  ConvLog log;
+  g_conv = &log;
+  g_cell_codecs.clear();
+  StackWorld w;
+  GRCORE_EngineId id = 0;
+  ASSERT_EQ(grcore_engine_register(w.ctx, coded_converter(), &id), GRCORE_OK);
+  ASSERT_EQ(held.code.add_to(w.ctx, id), GRCORE_OK);
+  GRCORE_DeoptReservation * res = nullptr;
+  ASSERT_EQ(grcore_deopt_reserve(w.ctx, 1, &res), GRCORE_OK);
+  ASSERT_EQ(grcore_deopt_reservation_extend(w.ctx, res, 2), GRCORE_OK);
+  HandStack st(3);
+  std::vector<GRCORE_FrameRef> guest(3);
+  GRCORE_ActivationRef rec = {};
+  for (size_t j = 0; j < 3; j++) {
+    ASSERT_EQ(grcore_stack_push(w.stack, id, 3, &guest[j]), GRCORE_OK);
+    grcore_stack_set_identity(
+        w.stack, guest[j], GRCORE_PollIdentity{100 + (2 - j), 0, 0});
+    if (j == 0) { // the frame the compiled code was entered from
+      rec = enter(w.stack, GRCORE_ACTIVATION_JIT);
+    }
+  }
+  std::vector<uintptr_t> bases = st.build(held.code, 0, 3, 0, kOutside);
+  ASSERT_EQ(grcore_activation_set_compiled(
+                w.stack, rec, bases[0], held.code.at(0)),
+      GRCORE_OK);
+  size_t rebuilt = 0;
+  ASSERT_EQ(grcore_compiled_rebuild(w.ctx, res, SIZE_MAX, &rebuilt), GRCORE_OK);
+  EXPECT_EQ(rebuilt, 3u);
+  // Three conversions, each seeing all three cells live.
+  ASSERT_EQ(g_cell_codecs.size(), 9u);
+  for (size_t i = 0; i < g_cell_codecs.size(); i++) {
+    EXPECT_EQ(g_cell_codecs[i], &kConvEnc) << i;
+  }
+  // The one-frame rebuild fills cells too.
+  g_cell_codecs.clear();
+  const GRCORE_CodeSite * site = &held.code.sites[0];
+  std::vector<uint64_t> slots(site->frame_state_count);
+  ASSERT_EQ(grcore_deopt_rebuild(w.ctx, id, site,
+                reinterpret_cast<const void *>(bases[0]), res, slots.data(),
+                slots.size()),
+      GRCORE_OK);
+  EXPECT_EQ(g_cell_codecs,
+      std::vector<const GRCORE_ValueCodec *>{&kConvEnc});
+  ASSERT_EQ(grcore_deopt_release(w.ctx, res), GRCORE_OK);
+  grcore_unwind_all(w.stack, nullptr);
+  g_conv = nullptr;
+}

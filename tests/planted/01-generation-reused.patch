@@ -8,10 +8,10 @@
 # The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
 --- a/src/b/handles.c
 +++ b/src/b/handles.c
-@@ -408,7 +408,8 @@
-     GRCORE_HandleEntry * e = &t->entries[i];
+@@ -438,7 +438,8 @@
      memset(e, 0, sizeof *e);
      e->value = value;
+     e->codec = codec;
 -    e->generation = t->next_generation++;
 +    e->generation = (uint64_t)i + 1; /* planted */
 +    t->next_generation++;

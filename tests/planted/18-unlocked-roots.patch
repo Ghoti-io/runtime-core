@@ -8,17 +8,18 @@
 # The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
 --- a/src/b/handles.c
 +++ b/src/b/handles.c
-@@ -322,12 +322,11 @@
-     return;
+@@ -327,13 +327,12 @@
    }
+   const GRCORE_ValueCodec * found = grcore_context_root_codec(context);
    GRCORE_HandleTable * t = p->table;
 -  lock(t);
 +  /* planted: no lock */
    for (uint32_t i = p->owned_head; i != GRCORE_HANDLE_NONE;
        i = t->entries[i].owned_next) {
+     (void)grcore_context_set_root_codec(context, t->entries[i].codec);
      visitor->slot(visitor->user, &t->entries[i].value);
    }
 -  unlock(t);
+   (void)grcore_context_set_root_codec(context, found);
  }
  
- static const GRCORE_RootSource kHandleRoots =

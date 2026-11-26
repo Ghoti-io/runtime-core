@@ -99,6 +99,7 @@
 
 #include <ghoti.io/runtime-core/b/context.h>
 #include <ghoti.io/runtime-core/b/group.h>
+#include <ghoti.io/runtime-core/b/roots.h>
 #include <ghoti.io/runtime-core/core.h>
 
 #include <stdbool.h>
@@ -234,6 +235,26 @@ GRCORE_API bool grcore_handles_holder_alive(
 GRCORE_API GRCORE_Result grcore_handles_pin(GRCORE_HandleTable * table,
     GRCORE_Context * owner, GRCORE_HandleHolder holder, uint64_t value,
     GRCORE_HandleToken * out_token);
+
+/**
+ * @brief ::grcore_handles_pin for a value in a stated encoding.
+ *
+ * A heap shared by engines with different value words decodes each entry by
+ * the codec it was pinned with (::grcore_context_root_codec), as it does a
+ * frame's slots. NULL is ::grcore_handles_pin: the collector's default.
+ *
+ * @param table The table.
+ * @param owner As for ::grcore_handles_pin.
+ * @param holder As for ::grcore_handles_pin.
+ * @param value The value word.
+ * @param codec How the word is decoded, or NULL. It must outlive the entry.
+ * @param out_token As for ::grcore_handles_pin.
+ * @return As ::grcore_handles_pin, and ::GRCORE_ERR_INVALID for a codec that is
+ *   not valid.
+ */
+GRCORE_API GRCORE_Result grcore_handles_pin_codec(GRCORE_HandleTable * table,
+    GRCORE_Context * owner, GRCORE_HandleHolder holder, uint64_t value,
+    const GRCORE_ValueCodec * codec, GRCORE_HandleToken * out_token);
 
 /**
  * @brief Reads the value word of a token the caller owns.
