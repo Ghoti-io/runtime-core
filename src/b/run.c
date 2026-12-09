@@ -54,6 +54,7 @@ static void begin_run(GRCORE_Context * c) {
   c->unwind_result = GRCORE_OK;
   c->last_verdict = GRCORE_VERDICT_CONTINUE;
   c->scoped_unwind = 0;
+  c->pause_deferred = false;
 }
 
 /* The end of a run that is not a pause: the context is parked outside `run`

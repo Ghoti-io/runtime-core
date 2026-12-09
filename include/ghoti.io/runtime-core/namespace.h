@@ -442,6 +442,8 @@
 #define grcore_value_codec_valid GHOTIIO_RUNTIME_CORE(grcore_value_codec_valid)
 #define grcore_run GHOTIIO_RUNTIME_CORE(grcore_run)
 #define grcore_runtime_poll GHOTIIO_RUNTIME_CORE(grcore_runtime_poll)
+#define grcore_context_pause_deferred GHOTIIO_RUNTIME_CORE(grcore_context_pause_deferred)
+#define grcore_context_repost_verdict_requests GHOTIIO_RUNTIME_CORE(grcore_context_repost_verdict_requests)
 #define grcore_snapshot_blob GHOTIIO_RUNTIME_CORE(grcore_snapshot_blob)
 #define grcore_snapshot_blob_count GHOTIIO_RUNTIME_CORE(grcore_snapshot_blob_count)
 #define grcore_snapshot_blob_name GHOTIIO_RUNTIME_CORE(grcore_snapshot_blob_name)

@@ -405,3 +405,69 @@ bool grcore_port_wait(
   pthread_mutex_unlock(&port->mutex);
   return woken;
 }
+
+/* The key that votes for `kind`: a core key, or the key the kind was defined
+ * for. */
+static const GRCORE_Key * kind_key(
+    const GRCORE_Context * context, GRCORE_RequestKind kind) {
+  return kind < GRCORE_REQUEST_FIRST_KEYED
+      ? grcore_core_key(kind)
+      : grcore_context_request_kind_key(context, kind);
+}
+
+static bool voted(const GRCORE_Context * context, const GRCORE_Key * key) {
+  for (size_t i = 0; key != NULL && i < context->verdict_key_count; i++) {
+    if (context->verdict_keys[i] == key) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void grcore_context_repost_verdict_requests(GRCORE_Context * context) {
+  /* Fuel and memory are levels, recomputed from the budgets; terminate never
+   * reaches here (it unwinds). Every other kind the poll saw is asked again
+   * if its key voted. */
+  uint64_t again = 0;
+  for (GRCORE_RequestKind k = 0; k < GRCORE_REQUEST_WORD_KINDS; k++) {
+    if (k == GRCORE_REQUEST_FUEL || k == GRCORE_REQUEST_MEMORY ||
+        (context->poll_word & WORD_BIT(k)) == 0) {
+      continue;
+    }
+    if (voted(context, kind_key(context, k))) {
+      again |= WORD_BIT(k);
+    }
+  }
+  if (again != 0) {
+    __atomic_fetch_or(&context->request_word, again, __ATOMIC_RELEASE);
+  }
+  GRCORE_Port * p = context->port;
+  if (p == NULL || (context->poll_word & OVERFLOW_SIGNAL) == 0) {
+    return;
+  }
+  pthread_mutex_lock(&p->mutex);
+  bool any = false;
+  for (size_t w = 0; w < context->poll_overflow_words; w++) {
+    for (unsigned b = 0; b < 64; b++) {
+      if ((context->poll_overflow[w] & (UINT64_C(1) << b)) == 0) {
+        continue;
+      }
+      GRCORE_RequestKind kind =
+          (GRCORE_RequestKind)(GRCORE_REQUEST_WORD_KINDS + w * 64 + b);
+      /* The port's words are at least the snapshot's (the bit was set
+       * there), so setting it again allocates nothing. */
+      if (voted(context, kind_key(context, kind)) &&
+          overflow_set_bit(p, kind) == GRCORE_OK) {
+        any = true;
+      }
+    }
+  }
+  if (any) {
+    __atomic_fetch_or(&context->request_word, OVERFLOW_SIGNAL, __ATOMIC_RELEASE);
+  }
+  pthread_mutex_unlock(&p->mutex);
+}
+
+bool grcore_context_pause_deferred(const GRCORE_Context * context) {
+  return context != NULL && context->pause_deferred;
+}

@@ -371,24 +371,37 @@ TEST(FuelScope, ASimultaneousPauseRequestLosesToTheScopedUnwindSoTheKeyIsFuelAlo
   grcore_port_release(port);
 }
 
-TEST(FuelScope, TheRuntimePollReportsAScopeLimitAndRefusesAPausePolicyScope) {
+TEST(FuelScope, TheRuntimePollReportsAScopeLimitAndDefersAPausePolicyScope) {
   RunWorld w(1000);
+  int stage = 0;
+  uint64_t b = 0;
   Fn fn{[&](GRCORE_Context * c) {
+    if (stage == 1) {
+      // Resumed after the pause the guest poll took.
+      EXPECT_EQ(grcore_context_fuel_scope_close(c, b), GRCORE_OK);
+      return GRCORE_STEP_FINISHED;
+    }
     uint64_t a = open_scope(c, 10, GRCORE_SCOPE_POLICY_UNWIND);
     EXPECT_EQ(grcore_runtime_poll(c, 5, GRCORE_HERE), GRCORE_OK);
     EXPECT_EQ(grcore_runtime_poll(c, 6, GRCORE_HERE), GRCORE_ERR_LIMIT);
-    EXPECT_EQ(grcore_context_fuel_scope_unwinding(c), a); // a scoped unwind
+    EXPECT_EQ(grcore_context_fuel_scope_unwinding(c), a); // a scoped unwind, at once
     EXPECT_EQ(grcore_context_fuel_scope_close(c, a), GRCORE_OK);
-    // A pause-policy scope cannot pause a native: a pause is promoted to a
-    // terminal limit unwind, which closing the scope does not end.
-    uint64_t b = open_scope(c, 10, GRCORE_SCOPE_POLICY_PAUSE);
-    EXPECT_EQ(grcore_runtime_poll(c, 11, GRCORE_HERE), GRCORE_ERR_LIMIT);
+    // A pause-policy scope's pause is deferred from a native to the next
+    // guest poll (RC-4), which takes it.
+    b = open_scope(c, 10, GRCORE_SCOPE_POLICY_PAUSE);
+    EXPECT_EQ(grcore_runtime_poll(c, 11, GRCORE_HERE), GRCORE_OK);
+    EXPECT_TRUE(grcore_context_pause_deferred(c));
     EXPECT_EQ(grcore_context_fuel_scope_unwinding(c), 0u);
-    EXPECT_EQ(grcore_context_fuel_scope_close(c, b), GRCORE_OK);
-    return GRCORE_STEP_UNWOUND;
+    EXPECT_EQ(GRCORE_POLL(c), GRCORE_VERDICT_PAUSE);
+    EXPECT_FALSE(grcore_context_pause_deferred(c));
+    stage = 1;
+    return GRCORE_STEP_PAUSED;
   }};
   GRCORE_Outcome outcome;
-  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
+  ASSERT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_OK);
+  ASSERT_EQ(outcome, GRCORE_OUTCOME_PAUSED);
+  ASSERT_EQ(grcore_resume(w.ctx, &outcome), GRCORE_OK);
+  EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
 }
 
 TEST(FuelScope, PageSidebarAndNavPaneNavUnwindsAtItsBoundaryAndTheOthersFinish) {

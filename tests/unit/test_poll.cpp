@@ -670,23 +670,43 @@ TEST(Poll, PollingOutsideRunningUnwindsWithInvalidAndChangesNoState) {
   grcore_context_clear_terminate(w.ctx);
 }
 
-TEST(Poll, TheRuntimePollRefusesAPauseAndUnwindsWithALimitError) {
+TEST(Poll, TheRuntimePollDefersAPauseToTheNextGuestPoll) {
   RunWorld w(5);
-  GRCORE_Result got = GRCORE_OK;
+  GRCORE_Result got = GRCORE_ERR_INTERNAL;
   GRCORE_ContextState after = GRCORE_CONTEXT_PAUSED;
+  bool deferred = false;
+  bool deferred_after_guest_poll = true;
+  GRCORE_Verdict guest = GRCORE_VERDICT_CONTINUE;
+  bool resumed = false;
   Fn fn{[&](GRCORE_Context * c) {
+    if (resumed) {
+      return GRCORE_STEP_FINISHED;
+    }
     got = grcore_runtime_poll(c, 6, GRCORE_HERE);
     after = grcore_context_state(c);
-    return GRCORE_STEP_UNWOUND;
+    deferred = grcore_context_pause_deferred(c);
+    guest = GRCORE_POLL(c);
+    deferred_after_guest_poll = grcore_context_pause_deferred(c);
+    resumed = true;
+    return GRCORE_STEP_PAUSED;
   }};
+  EXPECT_FALSE(grcore_context_pause_deferred(w.ctx));
+  EXPECT_FALSE(grcore_context_pause_deferred(nullptr));
   GRCORE_Outcome outcome;
-  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
-  EXPECT_EQ(got, GRCORE_ERR_LIMIT);
-  EXPECT_EQ(after, GRCORE_CONTEXT_RUNNING); // never PAUSED
-  EXPECT_EQ(grcore_context_unwind_result(w.ctx), GRCORE_ERR_LIMIT);
+  ASSERT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_OK);
+  EXPECT_EQ(outcome, GRCORE_OUTCOME_PAUSED);
+  EXPECT_EQ(got, GRCORE_OK) << "a native is not paused, and not unwound";
+  EXPECT_EQ(after, GRCORE_CONTEXT_RUNNING);
+  EXPECT_TRUE(deferred);
+  EXPECT_EQ(guest, GRCORE_VERDICT_PAUSE) << "the next guest poll takes it";
+  EXPECT_FALSE(deferred_after_guest_poll);
   // The reason is the key that asked to pause.
   EXPECT_EQ(pause_keys(w.ctx), std::vector<const GRCORE_Key *>{core(GRCORE_REQUEST_FUEL)});
   EXPECT_EQ(grcore_context_fuel_used(w.ctx), 6u);
+  ASSERT_EQ(grcore_context_set_fuel(w.ctx, 100), GRCORE_OK);
+  ASSERT_EQ(grcore_resume(w.ctx, &outcome), GRCORE_OK);
+  EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
+  EXPECT_FALSE(grcore_context_pause_deferred(w.ctx));
 }
 
 TEST(Poll, TheRuntimePollFromANonOwnerWritesNothing) {
@@ -729,16 +749,20 @@ TEST(Poll, TheRuntimePollChargesWorkAndContinuesWhileThereIsFuel) {
   Fn fn{[&](GRCORE_Context * c) {
     got.push_back(grcore_runtime_poll(c, 60, GRCORE_HERE));
     got.push_back(grcore_runtime_poll(c, 40, GRCORE_HERE));
+    EXPECT_FALSE(grcore_context_pause_deferred(c)) << "100 of 100 is not over";
     got.push_back(grcore_runtime_poll(c, 1, GRCORE_HERE));
-    return GRCORE_STEP_UNWOUND;
+    EXPECT_TRUE(grcore_context_pause_deferred(c)) << "101 is";
+    EXPECT_EQ(GRCORE_POLL(c), GRCORE_VERDICT_PAUSE);
+    return GRCORE_STEP_PAUSED;
   }};
   GRCORE_Outcome outcome;
-  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
-  EXPECT_EQ(got, (std::vector<GRCORE_Result>{GRCORE_OK, GRCORE_OK, GRCORE_ERR_LIMIT}));
+  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_OK);
+  EXPECT_EQ(outcome, GRCORE_OUTCOME_PAUSED);
+  EXPECT_EQ(got, (std::vector<GRCORE_Result>{GRCORE_OK, GRCORE_OK, GRCORE_OK}));
   EXPECT_EQ(grcore_runtime_poll(nullptr, 1, GRCORE_HERE), GRCORE_ERR_INVALID);
 }
 
-TEST(Poll, AYieldHandlerThatPausesDuringARuntimePollIsRefusedToo) {
+TEST(Poll, AYieldHandlerThatPausesDuringARuntimePollIsDeferredToo) {
   RunWorld w;
   Probe y{"y"};
   y.vote = GRCORE_VERDICT_PAUSE;
@@ -748,14 +772,19 @@ TEST(Poll, AYieldHandlerThatPausesDuringARuntimePollIsRefusedToo) {
   GRCORE_RequestKind kind;
   ASSERT_EQ(grcore_context_request_kind(w.ctx, &kYieldKey, &kind), GRCORE_OK);
   ASSERT_EQ(grcore_port_post(p, kind), GRCORE_OK);
-  GRCORE_Result got = GRCORE_OK;
+  GRCORE_Result got = GRCORE_ERR_INTERNAL;
+  GRCORE_Verdict guest = GRCORE_VERDICT_CONTINUE;
   Fn fn{[&](GRCORE_Context * c) {
     got = grcore_runtime_poll(c, 0, GRCORE_HERE);
-    return GRCORE_STEP_UNWOUND;
+    guest = GRCORE_POLL(c);
+    return GRCORE_STEP_PAUSED;
   }};
   GRCORE_Outcome outcome;
-  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
-  EXPECT_EQ(got, GRCORE_ERR_LIMIT);
+  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_OK);
+  EXPECT_EQ(outcome, GRCORE_OUTCOME_PAUSED);
+  EXPECT_EQ(got, GRCORE_OK);
+  EXPECT_EQ(guest, GRCORE_VERDICT_PAUSE);
+  EXPECT_EQ(y.calls, 2) << "asked once at each poll";
   EXPECT_EQ(pause_keys(w.ctx), std::vector<const GRCORE_Key *>{&kYieldKey});
   grcore_port_release(p);
 }

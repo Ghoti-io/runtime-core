@@ -366,11 +366,24 @@ A's guest-stack abstraction for a later, deliberate step.
 
 **The runtime poll (AD-21).** A native whose work the guest controls (a
 regex, a sort, a copy) calls `grcore_runtime_poll` every bounded amount of
-work. It charges that work as fuel, then polls with pause forbidden: a pause
-verdict becomes an unwind with `ERR_LIMIT`, because a native cannot return to
-the host from the middle of C code. The keys that wanted the pause stay
-readable as the reason. Terminate unwinds from here too and stays pending
-until `run` returns.
+work. It charges that work as fuel, then polls. A native cannot return to the
+host from the middle of C code, so a pause verdict is *deferred*: the poll
+returns `GRCORE_OK`, every handler is told CONTINUE (so one that acts on a
+pause acts once, at the poll that takes it), YIELD is skipped (the guest is
+due a pause, not idle time), the requests whose keys voted pause are posted
+again, and `grcore_context_pause_deferred` is true until the next slow poll of
+a guest frame, which decides afresh and takes it. A resumable native that is a
+long loop reads that flag at a work-unit boundary and returns its engine's
+`PENDING`, so the run pauses within the native's work bound and resumes to the
+result it would have reached uninterrupted. Unwind verdicts act at once:
+terminate and a budget unwind return the unwind result here, and terminate
+stays pending until `run` returns.
+
+**Rejected: a pause in a native becomes a limit unwind.** That was the first
+rule. It made a tiny fuel budget or a host's interrupt end a program whenever
+the moment fell inside a sort or a regex, which is most moments in some
+programs, and it made the outcome of a run depend on where the native's work
+units fell. A deferred pause costs a flag and a re-post.
 
 **Fuel, depth.** Fuel is exhausted when *more* has been used than the budget,
 so a budget of N pays for exactly N units. Use is kept when the budget is
@@ -927,9 +940,10 @@ activation (a REENTRY always, an INTERPRETER when the caller says so) cannot pau
 host, because there is a C frame of the host's, or of an opaque function's,
 above `run`. B owns the poll, so B owns the count: `grcore_context_nested_enter`
 and `leave`, called by A's records. While it is above zero the poll treats
-`allow_pause` as false, exactly as the runtime poll already did, so a pause
-verdict becomes a limit unwind and the keys that asked for the pause stay
-readable. Terminate needed no change: it is an unwind vote that stays pending
+`allow_pause` as false, so a pause verdict at a guest poll becomes a limit
+unwind and the keys that asked for the pause stay readable (a runtime poll
+there defers the pause like any other, and the guest poll that takes it
+unwinds). Terminate needed no change: it is an unwind vote that stays pending
 until the outermost `run` returns, so the nested poll unwinds, and so does the
 outer one after the nested unwind and its leave. Nothing evaluates while
 paused and no YIELD run is made yet (those are later stories); the count and
@@ -938,8 +952,8 @@ the rule are here so they will have somewhere to stand.
 **Asking whether a pause is possible.** A YIELD handler that votes a pause only
 to give the host a look (the debugger) must not vote one the poll will refuse:
 core turns a refused pause into a limit unwind, which would end the program the
-handler meant only to inspect. The runtime poll and a nested activation both
-refuse, and the handler cannot see either from its arguments, so
+handler meant only to inspect. A nested activation refuses, and the runtime
+poll defers, and the handler cannot see either from its arguments, so
 `grcore_pollcall_pause_allowed` reports what the poll already decided. It is a
 read of one flag in the poll's record and changes no behaviour.
 

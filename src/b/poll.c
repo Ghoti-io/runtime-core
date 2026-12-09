@@ -258,6 +258,9 @@ static bool over_memory_budget(const GRCORE_Context * c) {
   return limit != GRCORE_UNLIMITED && grcore_meter_in_use(&c->meter) > limit;
 }
 
+/* How a slow poll treats a pause: a guest poll takes it; a runtime poll
+ * defers it to the next guest poll (RC-4). A pause inside a nested activation
+ * that is not resumable is an unwind for either (AD-5). */
 static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
     bool allow_pause, GRCORE_Result * result) {
   if (!grcore_context_owned_by_caller(c) ||
@@ -270,15 +273,22 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
     return GRCORE_VERDICT_UNWIND;
   }
   grcore_context_transition(c, GRCORE_CONFIG_AT_POLL);
+  /* A guest poll takes whatever pause a runtime poll deferred: it decides
+   * afresh from what is pending, which the runtime poll left pending. */
+  if (allow_pause) {
+    c->pause_deferred = false;
+  }
   grcore_context_refresh_derived(c);
   /* What every handler of this poll is told is pending, whatever an earlier
    * handler clears: the outcome must not depend on handler order. */
   grcore_context_snapshot_requests(c);
   c->fuel_vote_scoped = false;
   /* A pause cannot return to the host from inside a nested activation
-   * (AD-5), so there it is refused exactly as the runtime poll refuses it. */
-  allow_pause = allow_pause && (c->nested == 0 ||
-      c->nested == c->resumable_boundaries);
+   * (AD-5), so there it is an unwind; a runtime poll defers a pause, and the
+   * guest poll that takes it decides. */
+  bool runtime = !allow_pause;
+  bool nested_refuses = c->nested != 0 && c->nested != c->resumable_boundaries;
+  allow_pause = allow_pause && !nested_refuses;
 
   size_t registrations = c->registration_count;
   for (size_t i = 0; i < CORE + registrations; i++) {
@@ -300,7 +310,13 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
   run_phase(c, &call, GRCORE_PHASE_DECIDE, true, registrations);
   GRCORE_Verdict verdict = tally(c, registrations);
   bool promoted = false;
-  if (verdict == GRCORE_VERDICT_PAUSE && !allow_pause) {
+  bool deferred = false;
+  if (verdict == GRCORE_VERDICT_PAUSE && runtime) {
+    /* Nothing pauses here: every handler is told CONTINUE, so one that acts
+     * on a pause acts once, at the guest poll that takes it. */
+    verdict = GRCORE_VERDICT_CONTINUE;
+    deferred = true;
+  } else if (verdict == GRCORE_VERDICT_PAUSE && !allow_pause) {
     verdict = GRCORE_VERDICT_UNWIND;
     promoted = true;
   }
@@ -319,15 +335,25 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
   /* 3. OBSERVE. */
   run_phase(c, &call, GRCORE_PHASE_OBSERVE, true, registrations);
 
-  /* 4. YIELD, only when nothing has stopped the guest. */
-  if (verdict == GRCORE_VERDICT_CONTINUE) {
+  /* 4. YIELD, only when nothing has stopped the guest, and not when a pause
+   * is owed: the guest is due a pause, not idle time. */
+  if (verdict == GRCORE_VERDICT_CONTINUE && !deferred) {
     call.verdict = GRCORE_VERDICT_CONTINUE;
     run_phase(c, &call, GRCORE_PHASE_YIELD, false, registrations);
     verdict = tally(c, registrations);
-    if (verdict == GRCORE_VERDICT_PAUSE && !allow_pause) {
+    if (verdict == GRCORE_VERDICT_PAUSE && runtime) {
+      verdict = GRCORE_VERDICT_CONTINUE;
+      deferred = true;
+    } else if (verdict == GRCORE_VERDICT_PAUSE && !allow_pause) {
       verdict = GRCORE_VERDICT_UNWIND;
       promoted = true;
     }
+  }
+  if (deferred) {
+    /* What asked for the pause is asked again at the next poll, which a
+     * guest poll takes (its word is non-zero). */
+    grcore_context_repost_verdict_requests(c);
+    c->pause_deferred = true;
   }
 
   if (verdict == GRCORE_VERDICT_UNWIND && promoted) {

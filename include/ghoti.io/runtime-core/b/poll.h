@@ -114,13 +114,21 @@ GRCORE_API GRCORE_Verdict grcore_poll(
     GRCORE_Context * context, GRCORE_Location location);
 
 /**
- * @brief The poll for natives (AD-21): charges `work`, then polls allowing
- *   only continue and unwind.
+ * @brief The poll for natives (AD-21): charges `work`, then polls; it
+ *   continues or unwinds, and defers a pause.
  *
  * A native whose work the guest controls calls this at a bounded interval of
- * work. A pause verdict is refused: it becomes an unwind with
- * ::GRCORE_ERR_LIMIT, and the keys that asked for the pause stay readable as
- * the reason. Terminate unwinds from here too.
+ * work. A pause verdict is **deferred** to the next poll of a guest frame
+ * (RC-4): this returns ::GRCORE_OK, every handler of this poll is told
+ * continue (so one that acts on a pause acts once, when the pause is taken),
+ * the YIELD phase does not run, and every request whose key voted for the
+ * pause is posted again, so the next guest poll asks the same handlers and
+ * pauses. ::grcore_context_pause_deferred is then true: a resumable native
+ * that is a long loop reads it at a work-unit boundary and returns its
+ * engine's `PENDING`, so the run pauses within its stated work bound. Unwind
+ * verdicts act at once: terminate and a budget unwind return the unwind
+ * result here. A pause deferred from inside a nested activation that cannot
+ * pause becomes an unwind at the guest poll that takes it (AD-5).
  *
  * @param context The context.
  * @param work The fuel to charge for the work done since the last call.
@@ -132,12 +140,26 @@ GRCORE_API GRCORE_Result grcore_runtime_poll(
     GRCORE_Context * context, uint64_t work, GRCORE_Location location);
 
 /**
+ * @brief Whether a runtime poll deferred a pause that no guest poll has taken
+ *   yet (RC-4).
+ *
+ * True from the deferring ::grcore_runtime_poll until the next poll of a
+ * guest frame that reaches the slow path, and false at the start of a run or
+ * a resume.
+ *
+ * @param context The context.
+ * @return True if a pause is owed; false otherwise, and for NULL.
+ */
+GRCORE_API bool grcore_context_pause_deferred(const GRCORE_Context * context);
+
+/**
  * @brief Enters a nested activation (AD-5).
  *
  * A nested activation is a YIELD run, an evaluation while paused, or a
  * re-entry from an opaque host function. It cannot pause to the host, so
- * while any is open a pause verdict becomes an unwind with
- * ::GRCORE_ERR_LIMIT, exactly as for the runtime poll; the keys that asked
+ * while any is open a pause verdict at a guest poll becomes an unwind with
+ * ::GRCORE_ERR_LIMIT (a runtime poll defers it, and the guest poll that takes
+ * it unwinds); the keys that asked
  * for the pause stay readable as the reason. Terminate is unaffected: it stays
  * pending until the outermost `run` returns, so the nested poll unwinds, and
  * so does the outer one after the nested unwind and its leave.
@@ -207,9 +229,10 @@ GRCORE_API GRCORE_Verdict grcore_pollcall_verdict(const GRCORE_PollCall * call);
  *
  * True exactly for a ::grcore_poll made outside every nested activation, or
  * inside only nested activations that are resumable boundaries (one the run can
- * be resumed through): a pause verdict voted there ends the run as a pause. False for the runtime
- * poll (::grcore_runtime_poll) and inside a nested activation, where a pause
- * verdict becomes an unwind with ::GRCORE_ERR_LIMIT, and false for NULL. A
+ * be resumed through): a pause verdict voted there ends the run as a pause.
+ * False for the runtime poll (::grcore_runtime_poll), where a pause verdict is
+ * deferred to the next guest poll, inside a nested activation, where it
+ * becomes an unwind with ::GRCORE_ERR_LIMIT, and for NULL. A
  * handler that would vote to pause only for the host's benefit, such as a
  * debugger, asks first, because a pause refused here would change the
  * program: it would end the run it only meant to look at.

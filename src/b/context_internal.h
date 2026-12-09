@@ -202,6 +202,9 @@ struct GRCORE_Context {
    *  count of the polls a host callback makes (RC-2). NULL until an engine
    *  registers. Last, for the reason `seed` is where it is. */
   void (*runtime_poll_note)(GRCORE_Context *);
+  /** A runtime poll deferred a pause, which the next slow guest poll takes
+   *  (RC-4). Cleared there, and at the start of a run or a resume. */
+  bool pause_deferred;
 };
 
 /**
@@ -318,6 +321,11 @@ void grcore_context_set_runtime_poll_note(
     GRCORE_Context * context, void (*fn)(GRCORE_Context *));
 
 void grcore_context_clear_terminate(GRCORE_Context * context);
+
+/** Posts again every request in this poll's snapshot whose kind's key is
+ *  among the verdict keys, so a pause a runtime poll deferred is asked for
+ *  again at the next poll (RC-4). The owner, inside the poll. */
+void grcore_context_repost_verdict_requests(GRCORE_Context * context);
 
 /** @brief Clears time and interrupt, which `resume` acknowledges. */
 /** The core key that votes for a built-in request kind, or NULL for a kind that is not one. */
