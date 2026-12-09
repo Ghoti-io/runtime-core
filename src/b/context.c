@@ -153,6 +153,7 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
   c->depth_limit[GRCORE_DEPTH_NATIVE] =
       grcore_options_get_native_depth(c->options);
   c->unwind_result = GRCORE_OK;
+  c->unwind_reason = GRCORE_UNWIND_NONE;
   c->owner = grcore_thread_id();
   c->config = GRCORE_CONFIG_PARKED_OUTSIDE;
   c->seed = grcore_group_next_seed(group);

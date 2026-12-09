@@ -205,6 +205,12 @@ struct GRCORE_Context {
   /** A runtime poll deferred a pause, which the next slow guest poll takes
    *  (RC-4). Cleared there, and at the start of a run or a resume. */
   bool pause_deferred;
+  /** The slow poll in progress is an allocation poll (RC-5): the memory key
+   *  votes pause and the collector is asked to reclaim. Set and cleared by
+   *  grcore_allocation_poll around its one poll. */
+  bool allocation_poll;
+  /** Why the run unwound (RC-27); NONE from the start of each run or resume. */
+  GRCORE_UnwindReason unwind_reason;
 };
 
 /**

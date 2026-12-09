@@ -55,6 +55,7 @@ static void begin_run(GRCORE_Context * c) {
   c->last_verdict = GRCORE_VERDICT_CONTINUE;
   c->scoped_unwind = 0;
   c->pause_deferred = false;
+  c->unwind_reason = GRCORE_UNWIND_NONE;
 }
 
 /* The end of a run that is not a pause: the context is parked outside `run`
@@ -209,4 +210,22 @@ GRCORE_Location grcore_context_pause_location(const GRCORE_Context * context) {
 
 GRCORE_Result grcore_context_unwind_result(const GRCORE_Context * context) {
   return context == NULL ? GRCORE_OK : context->unwind_result;
+}
+
+GRCORE_Result grcore_context_unwind_out_of_memory(GRCORE_Context * context) {
+  if (context == NULL || !grcore_context_owned_by_caller(context) ||
+      context->tearing_down || context->config != GRCORE_CONFIG_RUNNING) {
+    return GRCORE_ERR_INVALID;
+  }
+  /* What settle() and every later slow poll read: an unwind no key asked for. */
+  context->last_verdict = GRCORE_VERDICT_UNWIND;
+  context->unwind_result = GRCORE_ERR_LIMIT;
+  context->unwind_reason = GRCORE_UNWIND_OUT_OF_MEMORY;
+  context->verdict_key_count = 0;
+  context->scoped_unwind = 0;
+  return GRCORE_OK;
+}
+
+GRCORE_UnwindReason grcore_context_unwind_reason(const GRCORE_Context * context) {
+  return context == NULL ? GRCORE_UNWIND_NONE : context->unwind_reason;
 }

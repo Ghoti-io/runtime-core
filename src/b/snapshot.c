@@ -502,6 +502,7 @@ GRCORE_Result grcore_context_restore(GRCORE_Context * context,
   context->fuel_used = 0;
   context->verdict_key_count = 0;
   context->unwind_result = GRCORE_OK;
+  context->unwind_reason = GRCORE_UNWIND_NONE;
   context->scoped_unwind = 0;
   if (snapshot->paused) {
     context->entry = env_entry(env);

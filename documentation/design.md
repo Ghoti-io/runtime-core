@@ -379,6 +379,29 @@ result it would have reached uninterrupted. Unwind verdicts act at once:
 terminate and a budget unwind return the unwind result here, and terminate
 stays pending until `run` returns.
 
+**When an allocation fails (AD-21).** An allocation past the budget is
+served from the reserve and posts a memory request; one the reserve cannot
+serve returns NULL and counts a refusal. What happens next depends on whether
+the engine can poll there. Where it can (an interpreter's or a compiled
+operation's own allocation), it puts the frame back at the start of the
+operation's current dispatch step and takes `grcore_allocation_poll`: a guest
+poll that always takes the slow path, asks the collector to reclaim, and in
+which the memory key votes pause. The host sees the memory key, may raise the
+budget, and resumes; the engine retries the step, which is why the frame must
+hold nothing of it. An unwind voted there (terminate) wins, and inside a
+nested activation that cannot pause the pause is a limit unwind. Where it
+cannot (an opaque host function, a callback's C frame, a C loop), the function
+sees NULL and fails, and the engine calls `grcore_context_unwind_out_of_memory`
+and returns `UNWOUND`: the run ends with `ERR_LIMIT`,
+`grcore_context_unwind_reason` reads out-of-memory, no handler is asked, and
+no guest handler runs on the way out. A later slow poll in the same run
+unwinds again rather than ask handlers who could not undo it.
+
+**Rejected: retrying inside the allocator.** Core's allocator cannot pause:
+it is called from C frames core cannot see, and a pause needs the engine's
+position to be one it can resume from. Only the engine knows where its
+dispatch step starts.
+
 **Rejected: a pause in a native becomes a limit unwind.** That was the first
 rule. It made a tiny fuel budget or a host's interrupt end a program whenever
 the moment fell inside a sort or a regex, which is most moments in some

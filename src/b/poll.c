@@ -151,8 +151,11 @@ static void decide_fuel(
 static void decide_memory(
     GRCORE_Context * context, void * value, GRCORE_PollCall * call) {
   (void)value;
-  if (context->reclaim_tried &&
-      grcore_pollcall_pending(call, GRCORE_REQUEST_MEMORY)) {
+  /* An allocation poll: an allocation the reserve could not serve asks to
+   * pause, whether or not the context is over its budget (RC-5). */
+  if (context->allocation_poll ||
+      (context->reclaim_tried &&
+          grcore_pollcall_pending(call, GRCORE_REQUEST_MEMORY))) {
     grcore_pollcall_vote(call, GRCORE_VERDICT_PAUSE);
   }
 }
@@ -272,6 +275,12 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
     *result = GRCORE_ERR_INVALID;
     return GRCORE_VERDICT_UNWIND;
   }
+  if (c->unwind_reason == GRCORE_UNWIND_OUT_OF_MEMORY) {
+    /* The engine ended the run for allocator failure (RC-27): no handler is
+     * asked, and nothing it could vote would undo it. */
+    *result = c->unwind_result;
+    return GRCORE_VERDICT_UNWIND;
+  }
   grcore_context_transition(c, GRCORE_CONFIG_AT_POLL);
   /* A guest poll takes whatever pause a runtime poll deferred: it decides
    * afresh from what is pending, which the runtime poll left pending. */
@@ -300,7 +309,7 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
     c->reclaim_tried = false;
   }
   GRCORE_PollCall call = {c, GRCORE_PHASE_DECIDE, GRCORE_VERDICT_CONTINUE,
-      over && !c->reclaim_tried, 0, allow_pause};
+      (over && !c->reclaim_tried) || c->allocation_poll, 0, allow_pause};
 
   /* 1. DECIDE: the built-ins in kind order, then the keyed handlers. */
   for (size_t k = 0; k < CORE; k++) {
@@ -359,6 +368,9 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
   if (verdict == GRCORE_VERDICT_UNWIND && promoted) {
     c->unwind_result = GRCORE_ERR_LIMIT;
   }
+  if (verdict == GRCORE_VERDICT_UNWIND) {
+    c->unwind_reason = GRCORE_UNWIND_VERDICT;
+  }
   c->last_verdict = verdict;
   /* A scoped unwind: the exhausted scope alone, through the fuel key alone,
    * and not a pause that was refused. The engine unwinds to the scope's
@@ -387,6 +399,24 @@ GRCORE_Verdict grcore_poll(GRCORE_Context * context, GRCORE_Location location) {
   }
   GRCORE_Result ignored;
   return poll_slow(context, location, true, &ignored);
+}
+
+GRCORE_Verdict grcore_allocation_poll(
+    GRCORE_Context * context, GRCORE_Location location) {
+  if (context == NULL) {
+    return GRCORE_VERDICT_UNWIND;
+  }
+  GRCORE_Result ignored;
+  if (!grcore_context_owned_by_caller(context)) {
+    /* Refused there, writing nothing: the context is another thread's. */
+    return poll_slow(context, location, true, &ignored);
+  }
+  /* Always the slow path: nothing need be pending for an allocation to have
+   * been refused. poll_slow refuses a poll outside a run. */
+  context->allocation_poll = true;
+  GRCORE_Verdict verdict = poll_slow(context, location, true, &ignored);
+  context->allocation_poll = false;
+  return verdict;
 }
 
 GRCORE_Result grcore_runtime_poll(

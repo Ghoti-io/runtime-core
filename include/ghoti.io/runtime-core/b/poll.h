@@ -140,6 +140,38 @@ GRCORE_API GRCORE_Result grcore_runtime_poll(
     GRCORE_Context * context, uint64_t work, GRCORE_Location location);
 
 /**
+ * @brief The poll an engine takes after an allocation of its own was refused
+ *   (RC-5, AD-21).
+ *
+ * An allocation past the budget is served from the reserve; one the reserve
+ * cannot serve returns NULL from the context's allocator and counts a refusal
+ * (::grcore_context_memory_refusals). The engine then puts its frame back at
+ * the start of the operation's current dispatch step, with nothing of the step
+ * done (the frame's poll identity is the operation's), and takes this poll.
+ * It always takes the slow path. ACT handlers are asked to reclaim
+ * (::grcore_pollcall_reclaim_requested) and the memory key votes pause, so the
+ * host sees the memory key as the reason, may raise the budget
+ * (::grcore_context_set_memory_bytes) and resume; the engine retries the step.
+ * Every other key votes as at any poll, and an unwind wins as usual. Inside a
+ * nested activation that cannot pause, the pause is an unwind with
+ * ::GRCORE_ERR_LIMIT (AD-5). It never returns ::GRCORE_VERDICT_CONTINUE.
+ *
+ * It is a guest poll. A refusal inside an opaque host function, or inside a
+ * host callback's own C frame, is not answered with this poll: the function
+ * sees NULL and fails, and the engine ends the run with
+ * ::grcore_context_unwind_out_of_memory.
+ *
+ * @param context The context. The caller must own it and be inside `run`.
+ * @param location Where the poll is.
+ * @return ::GRCORE_VERDICT_PAUSE (return the entry's `PAUSED`; the resume
+ *   retries the step) or ::GRCORE_VERDICT_UNWIND (the result is
+ *   ::grcore_context_unwind_result; ::GRCORE_ERR_INVALID for NULL, a
+ *   non-owner, or outside a run, when nothing changes).
+ */
+GRCORE_API GRCORE_Verdict grcore_allocation_poll(
+    GRCORE_Context * context, GRCORE_Location location);
+
+/**
  * @brief Whether a runtime poll deferred a pause that no guest poll has taken
  *   yet (RC-4).
  *

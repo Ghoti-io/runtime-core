@@ -80,6 +80,15 @@ typedef enum {
 } GRCORE_Outcome;
 
 /**
+ * @brief Why the last run or resume unwound (RC-27).
+ */
+typedef enum {
+  GRCORE_UNWIND_NONE = 0,     ///< It did not unwind, or nothing has run yet.
+  GRCORE_UNWIND_VERDICT,      ///< A poll's unwind verdict (a key asked).
+  GRCORE_UNWIND_OUT_OF_MEMORY ///< ::grcore_context_unwind_out_of_memory.
+} GRCORE_UnwindReason;
+
+/**
  * @brief Runs `entry`.
  *
  * @param context The context. The caller must own it, and it must be parked
@@ -169,10 +178,46 @@ GRCORE_API GRCORE_Location grcore_context_pause_location(
  * @brief Why the last unwind happened.
  *
  * @param context The context.
- * @return ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST after an unwind;
+ * @return ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST after an unwind (an
+ *   out-of-memory unwind is ::GRCORE_ERR_LIMIT);
  *   ::GRCORE_OK if the last `run` did not unwind.
  */
 GRCORE_API GRCORE_Result grcore_context_unwind_result(
+    const GRCORE_Context * context);
+
+/**
+ * @brief Ends the run for allocator failure where the engine cannot poll
+ *   (RC-27).
+ *
+ * An engine whose allocation failed inside an opaque host function, a host
+ * callback's C frame, or any C loop that cannot take the allocation poll
+ * (::grcore_allocation_poll) calls this and then returns its entry's
+ * ::GRCORE_STEP_UNWOUND, unwinding as after a poll's unwind verdict and
+ * running no guest handler on the way (no `catch`, no `finally`: a limit
+ * unwind, AD-5). No poll runs and no handler is asked. `run` or `resume`
+ * returns ::GRCORE_ERR_LIMIT; ::grcore_context_unwind_reason reads
+ * ::GRCORE_UNWIND_OUT_OF_MEMORY and the pause keys are none. Any poll that
+ * reaches the slow path before the entry returns unwinds again with the same
+ * result, and finishing instead is an engine fault (`run` returns
+ * ::GRCORE_ERR_INTERNAL).
+ *
+ * @param context The context. The caller must own it, and the run must be
+ *   executing guest code (not at a poll, and not parked or paused: a host
+ *   call there has its own out-of-memory result to return).
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID (nothing changes).
+ */
+GRCORE_API GRCORE_Result grcore_context_unwind_out_of_memory(
+    GRCORE_Context * context);
+
+/**
+ * @brief Why the last run or resume unwound.
+ *
+ * Valid from the unwind until the next `run` or `resume` begins.
+ *
+ * @param context The context.
+ * @return The reason; ::GRCORE_UNWIND_NONE for NULL or when it did not unwind.
+ */
+GRCORE_API GRCORE_UnwindReason grcore_context_unwind_reason(
     const GRCORE_Context * context);
 
 #ifdef __cplusplus
