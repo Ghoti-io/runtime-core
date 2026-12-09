@@ -1857,6 +1857,68 @@ time into a throwaway copy of the tree (a reused generation, a missed root, a
 release that leaves the object alive, a lost lock among them), each of which
 the named test must fail, with the control passing once it is taken out.
 
+## B, part 6: the host-type header (AD-29)
+
+A host (an embedder, a native or a Wasm module) can define a type of value
+that guest code holds: an instance carries a pointer to its type's
+descriptor, a fixed number of value slots and a fixed number of raw bytes.
+What such a type *is* has to be the same under every engine that runs it, or
+a module would describe its type once per engine and a snapshot taken under
+one engine could not be checked under another. What its instances *do*
+(operators, attributes, calls) is each engine's. So the descriptor is split:
+`b/hosttype.h` holds the engine-neutral header (`GRCORE_HostType`: name,
+version, slot and raw-byte counts, flags for `thread_safe` and value copy
+semantics, `user`, a finalizer, and the pair of hooks that write the raw
+bytes into a snapshot), and each engine appends only its operation table.
+Every slot is strong; a weak reference is an engine-owned weak object an
+instance holds strongly. The header is in B because a host writes it: it is
+part of the embedding surface, not of the frame protocol.
+
+**The table is found by `size`, not by a member offset.** An engine's
+descriptor is the header followed by its table, which begins with its own
+`size_t` size, and the engine reads it at `grcore_host_type_table`, `size`
+bytes past the header. A host compiled against an older, smaller header puts
+its table right after that header, so an engine that read the table at the
+offset it was compiled with would read the host's table as header members.
+
+**Size rules.** Below `GRCORE_HOST_TYPE_MIN_SIZE` (through `user`) or off
+the header's alignment is refused; a smaller size reads the members it lacks
+as empty (`grcore_host_type_check` returns that view). A *larger* size is
+accepted only when every byte past what this version knows is zero. This is
+stricter than the root source and the engine descriptor, which ignore a
+member they do not know: a member there adds a capability the caller may go
+without, while a member here declares something about the type (a later slot
+flag, say), and running a type with a declaration ignored is running another
+type.
+
+**The table hash** is what two descriptors with one name and version must
+agree on. It covers exactly the declared metadata AD-29 lists (name,
+version, slot and byte counts, the set of operation identifiers the engine
+says the type implements, `thread_safe`, copy semantics) and no address, so
+it can be compared across processes and targets: FNV-1a over a fixed
+little-endian encoding of those fields (the name's length before its bytes,
+under a domain string), the operation set folded in as a sum of mixed terms
+so its order does not count, and a splitmix64 finish. An identifier listed
+twice is refused rather than folded, so a table that lists one twice is not
+silently another set. The tests pin three values, computed independently of
+the C code from the encoding, and the cross builds run them.
+
+**Rejected: the whole descriptor in core, with a generic operation table.**
+The operations take each engine's values and call objects, which core does
+not know (AD-1); a generic table would be a table of `void *`.
+
+**Rejected: a finalizer and snapshot hooks in each engine's table.** The
+collector, which is engine-neutral, runs the finalizer, and a type's raw
+bytes must round-trip through a snapshot the same way whichever engine took
+it, so these belong to what the type is.
+
+**Not here.** The registry, its seal and the identity tuple (registry id,
+generation, name, version) are a separate piece; so are the collector's side
+of an instance (slots traced, raw bytes canaried and scanned under torture,
+the finalizer given a copy) and an engine's own checks (a value type with raw
+bytes and no copy operation is refused at registration, because the copy
+operation is in the engine's table).
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

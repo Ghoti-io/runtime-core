@@ -68,6 +68,7 @@
 #include <ghoti.io/runtime-core/b/context.h>
 #include <ghoti.io/runtime-core/b/group.h>
 #include <ghoti.io/runtime-core/b/handles.h>
+#include <ghoti.io/runtime-core/b/hosttype.h>
 #include <ghoti.io/runtime-core/b/key.h>
 #include <ghoti.io/runtime-core/b/options.h>
 #include <ghoti.io/runtime-core/b/page.h>
