@@ -42,11 +42,12 @@ TEST(Stack, PushZeroesTheSlotsAndLinksTheCallerAndPopRestores) {
     EXPECT_EQ(v, 0u);
   }
   GRCORE_FrameRef f2 = push_ok(w.stack, w.beta, 2);
-  EXPECT_EQ(f2.offset, 8u + 48u + 3u * 8u);
+  EXPECT_EQ(f2.offset, 8u + GRCORE_FRAME_HEADER + 3u * 8u);
   EXPECT_EQ(grcore_stack_top(w.stack).offset, f2.offset);
   EXPECT_EQ(grcore_stack_caller(w.stack, f2).offset, f1.offset);
   EXPECT_EQ(grcore_stack_frame_count(w.stack), 2u);
-  EXPECT_EQ(grcore_stack_bytes_used(w.stack), 48u + 24u + 48u + 16u);
+  EXPECT_EQ(grcore_stack_bytes_used(w.stack),
+      GRCORE_FRAME_HEADER + 24u + GRCORE_FRAME_HEADER + 16u);
   EXPECT_EQ(grcore_context_depth(w.ctx, GRCORE_DEPTH_GUEST), 2u);
   GRCORE_EngineId e = 0;
   ASSERT_EQ(grcore_stack_engine(w.stack, f1, &e), GRCORE_OK);
@@ -168,7 +169,7 @@ TEST(Stack, AnOddlySizedFrameLargerThanADoublingGrowsToFitIt) {
   StackWorld w;
   push_ok(w.stack, w.alpha, 1);
   GRCORE_FrameRef big = push_ok(w.stack, w.alpha, 1000);
-  EXPECT_GE(grcore_stack_bytes_capacity(w.stack), 48u + 8000u);
+  EXPECT_GE(grcore_stack_bytes_capacity(w.stack), GRCORE_FRAME_HEADER + 8000u);
   ASSERT_EQ(grcore_stack_slot_set(w.stack, big, 999, 77), GRCORE_OK);
   uint64_t v = 0;
   ASSERT_EQ(grcore_stack_slot_get(w.stack, big, 999, &v), GRCORE_OK);
@@ -990,7 +991,7 @@ TEST(StackSnapshot, ABlobThatIsNotAStackIsCorruptNotATrap) {
 
 TEST(StackSnapshot, PreviousFrameHeaderVersionIsRejectedBeforeRestore) {
   // An empty stack has the same body in both formats. Changing only the
-  // version marker makes this a well-formed RGSTK001 blob, so refusal must
+  // version marker makes this a well-formed older blob, so refusal must
   // come from the version check rather than frame-body validation.
   StackWorld original;
   Snap current;
@@ -999,9 +1000,11 @@ TEST(StackSnapshot, PreviousFrameHeaderVersionIsRejectedBeforeRestore) {
   size_t size = 0;
   ASSERT_EQ(grcore_snapshot_blob(current.s, "runtime-core.guest", &data, &size), GRCORE_OK);
   ASSERT_GE(size, sizeof(uint64_t));
+  // RGSTK001: 40-byte headers; RGSTK002: 48-byte headers, before the callback
+  // state (RC-2).
+  for (uint64_t old_magic : {UINT64_C(0x3130304B54534752), UINT64_C(0x3230304B54534752)}) {
   std::vector<unsigned char> old_blob(static_cast<const unsigned char *>(data),
       static_cast<const unsigned char *>(data) + size);
-  const uint64_t old_magic = UINT64_C(0x3130304B54534752); // RGSTK001: 40-byte headers
   std::memcpy(old_blob.data(), &old_magic, sizeof old_magic);
 
   struct Fake {
@@ -1026,6 +1029,7 @@ TEST(StackSnapshot, PreviousFrameHeaderVersionIsRejectedBeforeRestore) {
   EXPECT_EQ(grcore_context_restore(destination.ctx, old_snapshot.s, nullptr),
       GRCORE_ERR_CORRUPT);
   EXPECT_EQ(grcore_stack_frame_count(destination.stack), 0u);
+  }
 }
 
 TEST(StackSnapshot, EveryAllocationFailureDuringRestoreLeavesTheStackFreshAndLeaksNothing) {
@@ -1103,6 +1107,271 @@ TEST(StackSnapshot, APausedGuestKeepingItsPositionOnTheStackFinishesInAnotherCon
   EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
   // Frame i holds i in slot 0 (a RAW slot in alpha), and 1..12 sum to 78.
   EXPECT_EQ(dst_guest.sum, 78u);
+}
+
+/* ---- The identity inside a host callback (AD-18, AD-23, RC-2) ------------ */
+
+namespace {
+
+/* A poll site inside a callback: the identity and its extension. */
+struct Site {
+  GRCORE_PollIdentity id{};
+  GRCORE_CallbackPosition cb{};
+};
+
+Site identity_of(GRCORE_Stack * stack, GRCORE_FrameRef f) {
+  Site out;
+  EXPECT_EQ(grcore_stack_identity(stack, f, &out.id), GRCORE_OK);
+  EXPECT_EQ(grcore_stack_callback_position(stack, f, &out.cb), GRCORE_OK);
+  return out;
+}
+
+bool same_site(const Site & a, const Site & b) {
+  return a.id.function == b.id.function && a.id.offset == b.id.offset &&
+      a.id.engine == b.id.engine && a.cb.step == b.cb.step &&
+      a.cb.poll_index == b.cb.poll_index && a.cb.in_callback == b.cb.in_callback;
+}
+
+Site site(uint64_t f, uint64_t o, uint32_t engine, uint32_t step,
+    uint32_t index, uint32_t in_callback) {
+  Site out;
+  out.id = GRCORE_PollIdentity{f, o};
+  out.id.engine = engine;
+  out.cb.step = step;
+  out.cb.poll_index = index;
+  out.cb.in_callback = in_callback;
+  return out;
+}
+
+} // namespace
+
+TEST(StackCallback, OutsideACallbackThePositionIsZero) {
+  StackWorld w;
+  GRCORE_FrameRef f = push_ok(w.stack, w.alpha, 1);
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 7, 3), GRCORE_VERDICT_CONTINUE);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 0, 0, 0)));
+  // Runtime polls outside a callback count nothing (two, so that a count
+  // would show as an index).
+  EXPECT_EQ(grcore_runtime_poll(w.ctx, 0, GRCORE_HERE), GRCORE_OK);
+  EXPECT_EQ(grcore_runtime_poll(w.ctx, 0, GRCORE_HERE), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 0, 0, 0)));
+  // Nor does a count left behind surface when a callback begins.
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 0), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 0, 0, 1)));
+}
+
+TEST(StackCallback, EachPollThroughTheCallObjectIsNumberedFromZeroAndAResumeRestarts) {
+  StackWorld w;
+  GRCORE_FrameRef f = push_ok(w.stack, w.alpha, 1);
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 7, 3), GRCORE_VERDICT_CONTINUE);
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 2), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 2, 0, 1)));
+  for (uint32_t n = 0; n < 4; n++) {
+    ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+    EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 2, n, 1))) << n;
+  }
+  // The callback returned PENDING; its continuation resumes at the same step.
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 2), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 2, 0, 1)));
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  EXPECT_EQ(identity_of(w.stack, f).cb.poll_index, 1u);
+  // The next step of the same operation starts its own count.
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 3), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 3, 0, 1)));
+  ASSERT_EQ(grcore_stack_callback_end(w.stack, f), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 0, 0, 0)));
+}
+
+TEST(StackCallback, AStepIsNeverReadAgainstAnotherOperation) {
+  StackWorld w;
+  GRCORE_FrameRef f = push_ok(w.stack, w.alpha, 1);
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 7, 3), GRCORE_VERDICT_CONTINUE);
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 1), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  // A poll at the same operation (RC-5's retried step) keeps the callback.
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 7, 3), GRCORE_VERDICT_CONTINUE);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 3, w.alpha, 1, 1, 1)));
+  // The engine forgot callback_end and moved on: the stale step is gone.
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 7, 4), GRCORE_VERDICT_CONTINUE);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(7, 4, w.alpha, 0, 0, 0)));
+  // Likewise another function at the same offset, and a call-site identity.
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 5), GRCORE_OK);
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 8, 4), GRCORE_VERDICT_CONTINUE);
+  EXPECT_EQ(identity_of(w.stack, f).cb.in_callback, 0u);
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, f, 5), GRCORE_OK);
+  ASSERT_EQ(grcore_stack_set_identity(w.stack, f, GRCORE_PollIdentity{8, 4}), GRCORE_OK);
+  EXPECT_EQ(identity_of(w.stack, f).cb.step, 5u) << "the same position keeps it";
+  ASSERT_EQ(grcore_stack_set_identity(w.stack, f, GRCORE_PollIdentity{8, 5}), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, f), site(8, 5, w.alpha, 0, 0, 0)));
+}
+
+TEST(StackCallback, OnlyTheInnermostFramesCallbackCountsItsPolls) {
+  StackWorld w;
+  GRCORE_FrameRef caller = push_ok(w.stack, w.alpha, 1);
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 7, 3), GRCORE_VERDICT_CONTINUE);
+  ASSERT_EQ(grcore_stack_callback_begin(w.stack, caller, 0), GRCORE_OK);
+  // The guest callee runs as an ordinary frame above the caller.
+  GRCORE_FrameRef callee = push_ok(w.stack, w.beta, 1);
+  EXPECT_EQ(grcore_stack_poll(w.ctx, 9, 0), GRCORE_VERDICT_CONTINUE);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  EXPECT_TRUE(same_site(identity_of(w.stack, callee), site(9, 0, w.beta, 0, 0, 0)));
+  EXPECT_TRUE(same_site(identity_of(w.stack, caller), site(7, 3, w.alpha, 0, 0, 1)))
+      << "a walk sees the caller inside step 0";
+  ASSERT_EQ(grcore_stack_pop(w.stack), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(w.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  EXPECT_EQ(identity_of(w.stack, caller).cb.poll_index, 1u);
+}
+
+TEST(StackCallback, AHandlerAtAPollInsideACallbackReadsTheFullIdentity) {
+  StackWorld w;
+  Probe observer{"observer"};
+  std::vector<Site> seen;
+  observer.extra = [&](GRCORE_Context * c, GRCORE_PollCall *) {
+    Site at;
+    EXPECT_EQ(grcore_context_poll_identity(c, &at.id), GRCORE_OK);
+    EXPECT_EQ(grcore_context_poll_callback(c, &at.cb), GRCORE_OK);
+    seen.push_back(at);
+  };
+  ASSERT_EQ(grcore_context_register(w.ctx, &kObserveKey, &observer), GRCORE_OK);
+  // The observer's own request: something to poll for, with no built-in vote
+  // (a pause would be refused by the runtime poll and end the run).
+  GRCORE_RequestKind kind;
+  ASSERT_EQ(grcore_context_request_kind(w.ctx, &kObserveKey, &kind), GRCORE_OK);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(w.ctx, &port), GRCORE_OK);
+  GRCORE_EngineId alpha = w.alpha;
+  Fn fn{[&](GRCORE_Context * c) {
+    GRCORE_Stack * s = grcore_context_stack(c);
+    GRCORE_FrameRef f;
+    EXPECT_EQ(grcore_stack_push(s, alpha, 1, &f), GRCORE_OK);
+    EXPECT_EQ(grcore_stack_poll(c, 11, 5), GRCORE_VERDICT_CONTINUE);
+    EXPECT_EQ(grcore_stack_callback_begin(s, f, 1), GRCORE_OK);
+    for (int i = 0; i < 3; i++) {
+      EXPECT_EQ(grcore_port_post(port, kind), GRCORE_OK);
+      EXPECT_EQ(grcore_runtime_poll(c, 1, GRCORE_HERE), GRCORE_OK);
+    }
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome outcome;
+  ASSERT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_OK);
+  EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED);
+  ASSERT_EQ(seen.size(), 3u);
+  for (uint32_t n = 0; n < 3; n++) {
+    EXPECT_TRUE(same_site(seen[n], site(11, 5, alpha, 1, n, 1))) << n;
+  }
+  grcore_port_release(port);
+}
+
+TEST(StackCallback, TheCallsRefuseWhatTheyCannotHonor) {
+  StackWorld w;
+  GRCORE_FrameRef f = push_ok(w.stack, w.alpha, 1);
+  EXPECT_EQ(grcore_stack_callback_begin(nullptr, f, 0), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_stack_callback_begin(w.stack, GRCORE_FrameRef{0}, 0), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_stack_callback_begin(w.stack, GRCORE_FrameRef{f.offset + 8}, 0),
+      GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_stack_callback_end(w.stack, GRCORE_FrameRef{0}), GRCORE_ERR_INVALID);
+  std::thread([&] {
+    EXPECT_EQ(grcore_stack_callback_begin(w.stack, f, 0), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_stack_callback_end(w.stack, f), GRCORE_ERR_INVALID);
+  }).join();
+  EXPECT_EQ(identity_of(w.stack, f).cb.in_callback, 0u) << "nothing changed";
+  GRCORE_CallbackPosition pos{};
+  EXPECT_EQ(grcore_stack_callback_position(w.stack, f, nullptr), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_stack_callback_position(w.stack, GRCORE_FrameRef{0}, &pos),
+      GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_poll_callback(w.ctx, &pos), GRCORE_ERR_INVALID)
+      << "not at a poll";
+  EXPECT_EQ(grcore_context_poll_callback(nullptr, &pos), GRCORE_ERR_INVALID);
+}
+
+TEST(StackCallback, ASnapshotCarriesTheCallbackStateAndRefusesAnInconsistentOne) {
+  StackWorld src;
+  GRCORE_FrameRef f = push_ok(src.stack, src.alpha, 1);
+  EXPECT_EQ(grcore_stack_poll(src.ctx, 7, 3), GRCORE_VERDICT_CONTINUE);
+  const uint32_t kStep = 0xC0FFEE11u;  // a marker the blob can be searched for
+  ASSERT_EQ(grcore_stack_callback_begin(src.stack, f, kStep), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(src.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  ASSERT_EQ(grcore_runtime_poll(src.ctx, 1, GRCORE_HERE), GRCORE_OK);
+  Snap snap;
+  ASSERT_EQ(grcore_context_snapshot(src.ctx, nullptr, &snap.s), GRCORE_OK);
+  {
+    StackWorld dst;
+    ASSERT_EQ(grcore_context_restore(dst.ctx, snap.s, nullptr), GRCORE_OK);
+    GRCORE_FrameRef g = grcore_stack_top(dst.stack);
+    EXPECT_TRUE(same_site(identity_of(dst.stack, g), site(7, 3, dst.alpha, kStep, 1, 1)));
+    // The count goes on from where it was.
+    ASSERT_EQ(grcore_runtime_poll(dst.ctx, 1, GRCORE_HERE), GRCORE_OK);
+    EXPECT_EQ(identity_of(dst.stack, g).cb.poll_index, 2u);
+  }
+  const void * data = nullptr;
+  size_t size = 0;
+  ASSERT_EQ(grcore_snapshot_blob(snap.s, "runtime-core.guest", &data, &size), GRCORE_OK);
+  std::vector<unsigned char> blob(static_cast<const unsigned char *>(data),
+      static_cast<const unsigned char *>(data) + size);
+  size_t at = SIZE_MAX;
+  for (size_t i = 0; i + 4 <= blob.size(); i++) {
+    uint32_t v;
+    std::memcpy(&v, blob.data() + i, 4);
+    if (v == kStep) {
+      at = i;
+      break;
+    }
+  }
+  ASSERT_NE(at, SIZE_MAX);
+  const size_t in_callback = at + (offsetof(GRCORE_FrameHeader, in_callback) -
+      offsetof(GRCORE_FrameHeader, step));
+  const size_t reserved = at + (offsetof(GRCORE_FrameHeader, reserved) -
+      offsetof(GRCORE_FrameHeader, step));
+  const size_t poll = at + (offsetof(GRCORE_FrameHeader, callback_poll) -
+      offsetof(GRCORE_FrameHeader, step));
+  struct Patch {
+    size_t at;
+    uint32_t value;
+    const char * what;
+  };
+  const Patch patches[] = {
+      {in_callback, 0, "a step with no callback"},
+      {in_callback, 2, "in_callback neither 0 nor 1"},
+      {reserved, 1, "the reserved word set"},
+      {poll, 7, "a poll index past the count"},
+  };
+  struct Fake {
+    static GRCORE_Result snapshot(GRCORE_Context *, void * value,
+        GRCORE_SnapshotWriter * writer) {
+      const auto & bytes = *static_cast<std::vector<unsigned char> *>(value);
+      return grcore_snapshot_writer_write(writer, bytes.data(), bytes.size());
+    }
+    static GRCORE_Result restore(GRCORE_Context *, void *, GRCORE_SnapshotReader *,
+        void *, GRCORE_RestoreMode) { return GRCORE_OK; }
+    static GRCORE_Result settle(GRCORE_Context *, void *, void *,
+        GRCORE_SettleMode) { return GRCORE_OK; }
+  };
+  static const GRCORE_Key fake = GRCORE_KEY_INIT("runtime-core.guest",
+      GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr,
+      Fake::snapshot, Fake::restore, Fake::settle);
+  // The control: the unpatched bytes through the same path restore.
+  for (int control = 1; control >= 0; control--) {
+    for (const Patch & p : patches) {
+      std::vector<unsigned char> bytes = blob;
+      if (control == 0) {
+        std::memcpy(bytes.data() + p.at, &p.value, 4);
+      }
+      RunWorld source;
+      ASSERT_EQ(grcore_context_register(source.ctx, &fake, &bytes), GRCORE_OK);
+      Snap patched;
+      ASSERT_EQ(grcore_context_snapshot(source.ctx, nullptr, &patched.s), GRCORE_OK);
+      StackWorld dst;
+      EXPECT_EQ(grcore_context_restore(dst.ctx, patched.s, nullptr),
+          control ? GRCORE_OK : GRCORE_ERR_CORRUPT) << p.what;
+      if (control) {
+        break;
+      }
+    }
+  }
 }
 
 int main(int argc, char ** argv) {

@@ -198,6 +198,10 @@ struct GRCORE_Context {
    *  attached. */
   const struct GRCORE_BarrierDescriptor * collector_barrier;
   const struct GRCORE_AllocDescriptor * collector_alloc;
+  /** Called by every runtime poll, before it polls: the guest stack's (A's)
+   *  count of the polls a host callback makes (RC-2). NULL until an engine
+   *  registers. Last, for the reason `seed` is where it is. */
+  void (*runtime_poll_note)(GRCORE_Context *);
 };
 
 /**
@@ -308,6 +312,10 @@ bool grcore_context_snapshot_pending(
 /** @brief Clears the terminate request. Only the end of `run` does this. */
 /** Sets the function called as `run` or `resume` returns. Owner only. */
 void grcore_context_set_run_return(GRCORE_Context * context, void (*fn)(GRCORE_Context *));
+
+/** Sets the hook every runtime poll calls first (RC-2). */
+void grcore_context_set_runtime_poll_note(
+    GRCORE_Context * context, void (*fn)(GRCORE_Context *));
 
 void grcore_context_clear_terminate(GRCORE_Context * context);
 

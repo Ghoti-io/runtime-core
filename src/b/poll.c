@@ -369,6 +369,11 @@ GRCORE_Result grcore_runtime_poll(
     return GRCORE_ERR_INVALID;
   }
   grcore_context_charge_fuel(context, work);
+  /* Counted before the request check, so the index is the same whether this
+   * poll has anything to decide or not. */
+  if (context->runtime_poll_note != NULL) {
+    context->runtime_poll_note(context);
+  }
   if (__atomic_load_n(&context->request_word, __ATOMIC_RELAXED) == 0) {
     return GRCORE_OK;
   }

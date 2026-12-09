@@ -47,7 +47,7 @@
 #include <string.h>
 
 _Static_assert(sizeof(GRCORE_FrameHeader) == GRCORE_FRAME_HEADER,
-    "the frame header is 48 bytes");
+    "the frame header is 64 bytes");
 
 /* The tag a frame at `offset` carries. It is not a defence against a hostile
  * caller; it makes a reference that was never a frame (an offset into the
@@ -186,7 +186,7 @@ GRCORE_Result grcore_stack_push(GRCORE_Stack * stack, GRCORE_EngineId engine,
   }
   size_t offset = stack->used;
   GRCORE_FrameHeader h = {(uint64_t)stack->top, 0, 0, (uint32_t)size,
-      (uint32_t)engine, (uint32_t)slot_count, 0, tag_for(offset), 0};
+      (uint32_t)engine, (uint32_t)slot_count, 0, tag_for(offset), 0, 0, 0, 0, 0};
   memcpy(stack->buffer + offset, &h, sizeof h);
   memset(stack->buffer + offset + sizeof h, 0, 8u * slot_count);
   stack->used = offset + size;
@@ -327,6 +327,27 @@ GRCORE_Result grcore_stack_engine(const GRCORE_Stack * stack,
   return GRCORE_OK;
 }
 
+/* Callback state lives in the header from `step` through `in_callback`. */
+#define CALLBACK_STATE_AT offsetof(GRCORE_FrameHeader, step)
+#define CALLBACK_STATE_BYTES                                                  \
+  (offsetof(GRCORE_FrameHeader, in_callback) + sizeof(uint32_t) -            \
+      CALLBACK_STATE_AT)
+
+/* Records (function, offset) in the frame at `at`, whose header `h` holds.
+ * A frame that moves to another position has left any callback it was in, so
+ * the step cannot be read against an operation it does not belong to; a poll
+ * at the same position keeps it (RC-2, and RC-5's retried step). */
+static void move_to(GRCORE_Stack * stack, size_t at,
+    const GRCORE_FrameHeader * h, uint64_t function, uint64_t offset) {
+  memcpy(stack->buffer + at + offsetof(GRCORE_FrameHeader, function),
+      &function, sizeof function);
+  memcpy(stack->buffer + at + offsetof(GRCORE_FrameHeader, offset), &offset,
+      sizeof offset);
+  if (h->in_callback != 0 && (h->function != function || h->offset != offset)) {
+    memset(stack->buffer + at + CALLBACK_STATE_AT, 0, CALLBACK_STATE_BYTES);
+  }
+}
+
 GRCORE_Result grcore_stack_set_poll_position(
     GRCORE_Stack * stack, GRCORE_FrameRef frame, GRCORE_PollIdentity identity) {
   GRCORE_FrameHeader h;
@@ -334,10 +355,7 @@ GRCORE_Result grcore_stack_set_poll_position(
       (identity.engine != 0 && identity.engine != h.engine)) {
     return GRCORE_ERR_INVALID;
   }
-  memcpy(stack->buffer + frame.offset + offsetof(GRCORE_FrameHeader, function),
-      &identity.function, sizeof identity.function);
-  memcpy(stack->buffer + frame.offset + offsetof(GRCORE_FrameHeader, offset),
-      &identity.offset, sizeof identity.offset);
+  move_to(stack, frame.offset, &h, identity.function, identity.offset);
   return GRCORE_OK;
 }
 
@@ -388,6 +406,64 @@ GRCORE_Result grcore_stack_identity(const GRCORE_Stack * stack,
   return GRCORE_OK;
 }
 
+GRCORE_Result grcore_stack_callback_position(const GRCORE_Stack * stack,
+    GRCORE_FrameRef frame, GRCORE_CallbackPosition * out_position) {
+  GRCORE_FrameHeader h;
+  if (out_position == NULL || !grcore_stack_read_frame(stack, frame, &h)) {
+    return GRCORE_ERR_INVALID;
+  }
+  out_position->step = h.step;
+  out_position->poll_index = h.callback_poll;
+  out_position->in_callback = h.in_callback;
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_stack_callback_begin(
+    GRCORE_Stack * stack, GRCORE_FrameRef frame, uint32_t step) {
+  GRCORE_FrameHeader h;
+  if (!owner_of(stack) || !grcore_stack_read_frame(stack, frame, &h)) {
+    return GRCORE_ERR_INVALID;
+  }
+  h.step = step;
+  h.callback_poll = 0;
+  h.callback_polls = 0;
+  h.in_callback = 1;
+  memcpy(stack->buffer + frame.offset + CALLBACK_STATE_AT,
+      (const unsigned char *)&h + CALLBACK_STATE_AT, CALLBACK_STATE_BYTES);
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_stack_callback_end(GRCORE_Stack * stack, GRCORE_FrameRef frame) {
+  GRCORE_FrameHeader h;
+  if (!owner_of(stack) || !grcore_stack_read_frame(stack, frame, &h)) {
+    return GRCORE_ERR_INVALID;
+  }
+  memset(stack->buffer + frame.offset + CALLBACK_STATE_AT, 0, CALLBACK_STATE_BYTES);
+  return GRCORE_OK;
+}
+
+void grcore_stack_note_runtime_poll(GRCORE_Context * context) {
+  GRCORE_Stack * stack = grcore_context_stack(context);
+  if (stack == NULL || stack->top == 0) {
+    return;
+  }
+  GRCORE_FrameHeader h;
+  memcpy(&h, stack->buffer + stack->top, sizeof h);
+  if (h.in_callback == 0) {
+    return;
+  }
+  /* The poll being made is the `callback_polls`-th; the count saturates
+   * rather than wrap, so a long native never names an earlier poll. */
+  h.callback_poll = h.callback_polls;
+  if (h.callback_polls != UINT32_MAX) {
+    h.callback_polls++;
+  }
+  memcpy(stack->buffer + stack->top + offsetof(GRCORE_FrameHeader, callback_poll),
+      &h.callback_poll, sizeof h.callback_poll);
+  memcpy(stack->buffer + stack->top + offsetof(GRCORE_FrameHeader, callback_polls),
+      &h.callback_polls, sizeof h.callback_polls);
+}
+
 GRCORE_Verdict grcore_stack_poll(
     GRCORE_Context * context, uint64_t function, uint64_t offset) {
   GRCORE_Stack * stack = grcore_context_stack(context);
@@ -398,11 +474,13 @@ GRCORE_Verdict grcore_stack_poll(
    * the engine last polled. */
   GRCORE_FrameRef top = {stack->top};
   /* `top` is a live frame (the stack maintains it), so the words go straight
-   * in without the validation the public setter does. */
-  memcpy(stack->buffer + stack->top + offsetof(GRCORE_FrameHeader, function),
-      &function, sizeof function);
-  memcpy(stack->buffer + stack->top + offsetof(GRCORE_FrameHeader, offset),
-      &offset, sizeof offset);
+   * in without the validation the public setter does. The header is read for
+   * the callback state, which a move to another position clears. */
+  {
+    GRCORE_FrameHeader now;
+    memcpy(&now, stack->buffer + stack->top, sizeof now);
+    move_to(stack, stack->top, &now, function, offset);
+  }
   /* The fast path is grcore_poll's own: one load, nothing else, so the
    * descriptor's `locate` is not called unless a request is pending. */
   if (__builtin_expect(
@@ -437,6 +515,20 @@ GRCORE_Result grcore_context_poll_identity(
   return grcore_stack_identity(stack, top, out_identity);
 }
 
+GRCORE_Result grcore_context_poll_callback(
+    const GRCORE_Context * context, GRCORE_CallbackPosition * out_position) {
+  if (context == NULL || out_position == NULL ||
+      !grcore_context_guest_state_readable(context)) {
+    return GRCORE_ERR_INVALID;
+  }
+  const GRCORE_Stack * stack = grcore_context_stack(context);
+  if (stack == NULL || stack->top == 0) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_FrameRef top = {stack->top};
+  return grcore_stack_callback_position(stack, top, out_position);
+}
+
 /* ---- Snapshots (AD-12, AD-19, AD-20) -------------------------------------
  *
  * The stack's blob is its frames, byte for byte, with the engine table by
@@ -449,7 +541,7 @@ GRCORE_Result grcore_context_poll_identity(
  * written as they are, and the frame header's poll identity with them.
  */
 
-#define GRCORE_GUEST_BLOB_MAGIC UINT64_C(0x3230304B54534752) /* "RGSTK002": 48-byte frame headers */
+#define GRCORE_GUEST_BLOB_MAGIC UINT64_C(0x3330304B54534752) /* "RGSTK003": 64-byte frame headers */
 
 GRCORE_Result grcore_guest_snapshot(
     GRCORE_Context * context, void * value, GRCORE_SnapshotWriter * writer) {
@@ -575,7 +667,12 @@ static GRCORE_Result guest_parse(const GRCORE_Stack * stack,
     if (h.tag != tag_for(offset) || h.prev != previous ||
         h.slot_count > GRCORE_FRAME_MAX_SLOTS ||
         h.size != GRCORE_FRAME_HEADER + 8u * h.slot_count ||
-        b.used - offset < h.size || h.engine == 0 || h.engine > engines) {
+        b.used - offset < h.size || h.engine == 0 || h.engine > engines ||
+        h.in_callback > 1 || h.reserved != 0 ||
+        (h.in_callback == 0 &&
+            (h.step != 0 || h.callback_poll != 0 || h.callback_polls != 0)) ||
+        (h.in_callback != 0 && h.callback_polls != UINT32_MAX &&
+            h.callback_poll > h.callback_polls)) {
       return GRCORE_ERR_CORRUPT;
     }
     previous = offset;

@@ -36,6 +36,11 @@
 
 #include <stdint.h>
 
+void grcore_context_set_runtime_poll_note(
+    GRCORE_Context * context, void (*fn)(GRCORE_Context *)) {
+  context->runtime_poll_note = fn;
+}
+
 void grcore_context_set_run_return(GRCORE_Context * context, void (*fn)(GRCORE_Context *)) {
   context->run_return = fn;
 }

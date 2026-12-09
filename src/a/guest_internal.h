@@ -66,7 +66,7 @@ static inline const GRCORE_Allocator * engine_allocator(const GRCORE_Context * c
 #define GRCORE_STACK_BASE 8u
 
 /** @brief The size of a frame header. */
-#define GRCORE_FRAME_HEADER 48u
+#define GRCORE_FRAME_HEADER 64u
 
 /** @brief The first buffer's size, in bytes. */
 #define GRCORE_STACK_INITIAL_BYTES 512u
@@ -87,7 +87,12 @@ typedef struct GRCORE_FrameHeader {
   uint32_t slot_count;  ///< 64-bit slots after the header.
   uint32_t guest_function; ///< The engine's function id used by compiled pairing.
   uint32_t tag;         ///< Derived from the frame's own offset.
-  uint32_t reserved;    ///< Keep the header 16-byte aligned.
+  uint32_t step;        ///< The dispatch step, while `in_callback` (AD-23).
+  uint32_t callback_poll; ///< The callback poll index of the latest poll.
+  uint32_t callback_polls; ///< Polls made through the call object so far.
+  uint32_t in_callback; ///< 1 while inside a host callback; otherwise 0, and
+                        ///< so are the three above.
+  uint32_t reserved;    ///< Zero; keeps the header 16-byte aligned.
 } GRCORE_FrameHeader;
 
 /** @brief The registry, entry slots and retired list of one context
@@ -238,6 +243,11 @@ bool grcore_stack_hook_frame(const GRCORE_Stack * stack, GRCORE_FrameRef ref,
  *   not. Refused as that function is. */
 GRCORE_Result grcore_stack_set_poll_position(
     GRCORE_Stack * stack, GRCORE_FrameRef frame, GRCORE_PollIdentity identity);
+
+/** @brief Called by the runtime poll (B) for every poll a native makes through
+ *  its call object: counts it against the innermost frame's callback, if it is
+ *  inside one (RC-2). */
+void grcore_stack_note_runtime_poll(GRCORE_Context * context);
 
 /** @brief Pops frames, running each engine's `unwind` hook first, until
  *   `target` remain. */

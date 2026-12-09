@@ -478,9 +478,10 @@ was.
 **The guest stack is a byte buffer of frames, named by offsets (AD-8, AD-17).**
 A call from guest code to guest code pushes a frame, so an interpreter never
 recurses in C to make it, and a pause is just a return: the whole position is
-data on the stack. A frame is a 48-byte header (the caller's offset, the poll
+data on the stack. A frame is a 64-byte header (the caller's offset, the poll
 identity, the frame size, the engine id, the slot count, the engine's function id
-that pairs the frame with compiled code, a tag) followed by 64-bit slots. A
+that pairs the frame with compiled code, a tag, and where in a host callback
+the frame is) followed by 64-bit slots. A
 consumer holds a `GRCORE_FrameRef`, an offset, never an address, because the
 stack grows by allocating a bigger buffer, copying and freeing the old one.
 `grcore_stack_slots` hands out an address anyway, for an interpreter's inner
@@ -557,6 +558,26 @@ an engine may namespace poll identities while keeping guest function numbers
 32-bit. `grcore_stack_set_identity` defaults the pairing number to the low 32
 bits for existing engines; engines with a different numbering scheme set it
 explicitly with `grcore_stack_set_guest_function`.
+
+**Inside a host callback the site is longer (AD-18, AD-23).** One bytecode
+operation can call several host callbacks (a reflected operator's left and
+right operand, each `next` of an iteration), and a callback can poll many
+times through its call object, so (function, offset) alone names many polls.
+The frame therefore also records the dispatch step (which callback of the
+operation, from 0, in the language reference's order) and the callback poll
+index (which poll of that callback, from 0, restarting when its continuation
+resumes). An engine says when a callback begins (`grcore_stack_callback_begin`,
+again at each resume) and ends; the native poll, `grcore_runtime_poll`, counts
+on the innermost frame through a hook the guest stack installs in the context
+(B does not know A's frames). The two are read as a `GRCORE_CallbackPosition`
+beside the identity, not as members of `GRCORE_PollIdentity`, because that
+struct is written positionally across the stack and a new member would make
+every such initialiser incomplete. A frame that records another position has
+left the callback, so a step can never be read against an operation it does
+not belong to; one that polls again at the same position keeps it, which is
+what a retried step needs. The snapshot carries the callback state with the
+header (its blob is `RGSTK003`), and a restore refuses a header whose state is
+inconsistent.
 
 Alternatives considered and rejected:
 

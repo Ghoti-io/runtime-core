@@ -91,7 +91,8 @@ typedef struct GRCORE_FrameRef {
 
 /**
  * @brief A poll site: a function and a position in it, the same on every tier
- *   (AD-18).
+ *   (AD-18). Inside a host callback the site is extended by a
+ *   ::GRCORE_CallbackPosition (AD-23).
  *
  * The engine namespace identifies the owning interpreter/JIT. Within that
  * engine, the numbers mean what the engine defines, usually a function index
@@ -108,6 +109,29 @@ typedef struct GRCORE_PollIdentity {
   uint32_t engine;    ///< Context-local engine namespace; zero is not a frame identity.
 #endif
 } GRCORE_PollIdentity;
+
+/**
+ * @brief Where inside a host callback a frame is: the extension of its poll
+ *   identity (AD-18, AD-23).
+ *
+ * While the frame is inside a host callback (::grcore_stack_callback_begin),
+ * `in_callback` is 1, `step` is the zero-based index of the host-callback
+ * invocation within the operation at the identity's `offset`, in the order the
+ * language reference gives, and `poll_index` is the index of the latest poll
+ * the callback made through its call object (::grcore_runtime_poll), counted
+ * from 0 when the callback began or its continuation resumed. Otherwise all
+ * three are zero. A poll site inside a callback is (function, offset, engine,
+ * step, poll_index): the identity and this, equal member for member.
+ *
+ * It is a struct of its own, not members of ::GRCORE_PollIdentity, because
+ * that one is written positionally in many places and a new member would make
+ * each an incomplete initialiser.
+ */
+typedef struct GRCORE_CallbackPosition {
+  uint32_t step;        ///< The dispatch step.
+  uint32_t poll_index;  ///< The callback poll index.
+  uint32_t in_callback; ///< 1 inside a host callback, else 0.
+} GRCORE_CallbackPosition;
 
 /**
  * @brief The context's guest stack.
@@ -308,7 +332,9 @@ GRCORE_API GRCORE_Result grcore_stack_engine(const GRCORE_Stack * stack,
  *
  * An engine sets this on the caller's frame before it pushes the callee, so
  * that a walk can say where each outer frame is. The innermost frame's
- * identity is recorded by ::grcore_stack_poll.
+ * identity is recorded by ::grcore_stack_poll. A frame at another position
+ * than it was leaves any host callback it was in (its
+ * ::GRCORE_CallbackPosition becomes zero); one at the same position keeps it.
  *
  * @param stack The stack. The caller must own its context.
  * @param frame The frame.
@@ -362,9 +388,53 @@ GRCORE_API GRCORE_Result grcore_stack_identity(const GRCORE_Stack * stack,
     GRCORE_FrameRef frame, GRCORE_PollIdentity * out_identity);
 
 /**
+ * @brief The frame is inside host callback `step` of its current operation
+ *   (AD-23, RC-2).
+ *
+ * An engine calls it when it invokes a host callback from the operation the
+ * frame is at, with the callback's dispatch step, and again with the same step
+ * when that callback's continuation resumes. Either way the callback poll
+ * index restarts at 0. The frame's identity then carries the step and the
+ * index until ::grcore_stack_callback_end, or until the frame records another
+ * position. It is read with ::grcore_stack_callback_position.
+ *
+ * @param stack The stack. The caller must own its context.
+ * @param frame The frame (the innermost, in the protocol; any live frame is
+ *   accepted).
+ * @param step The dispatch step.
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes).
+ */
+GRCORE_API GRCORE_Result grcore_stack_callback_begin(
+    GRCORE_Stack * stack, GRCORE_FrameRef frame, uint32_t step);
+
+/**
+ * @brief The frame's host callback returned for good: its identity no longer
+ *   carries a step or a poll index.
+ *
+ * @param stack The stack. The caller must own its context.
+ * @param frame The frame.
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes).
+ */
+GRCORE_API GRCORE_Result grcore_stack_callback_end(
+    GRCORE_Stack * stack, GRCORE_FrameRef frame);
+
+/**
+ * @brief The frame's place inside a host callback; zeroes outside one.
+ *
+ * @param stack The stack.
+ * @param frame The frame.
+ * @param out_position Receives the position. Written only on success.
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID.
+ */
+GRCORE_API GRCORE_Result grcore_stack_callback_position(const GRCORE_Stack * stack,
+    GRCORE_FrameRef frame, GRCORE_CallbackPosition * out_position);
+
+/**
  * @brief The poll an engine makes at a poll site (AD-4, AD-18).
  *
- * Records (`function`, `offset`) in the top frame, then polls. When the poll
+ * Records (`function`, `offset`) in the top frame, then polls. A position other
+ * than the frame's last leaves any host callback the frame was in, as for
+ * ::grcore_stack_set_identity. When the poll
  * has something to say, the location it reports for a pause or an unwind is
  * what the top frame's engine descriptor says that identity is; the
  * descriptor is not consulted on the fast path. With no frames (the stack is
@@ -392,6 +462,19 @@ GRCORE_API GRCORE_Verdict grcore_stack_poll(
  */
 GRCORE_API GRCORE_Result grcore_context_poll_identity(
     const GRCORE_Context * context, GRCORE_PollIdentity * out_identity);
+
+/**
+ * @brief The innermost frame's place inside a host callback, for a consumer
+ *   outside the engine: with ::grcore_context_poll_identity, the full poll site
+ *   (AD-18, AD-23). Readable states only.
+ *
+ * @param context The context.
+ * @param out_position Receives the position. Written only on success.
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID when the context is not at-poll or
+ *   paused on the calling thread, or has no frame.
+ */
+GRCORE_API GRCORE_Result grcore_context_poll_callback(
+    const GRCORE_Context * context, GRCORE_CallbackPosition * out_position);
 
 #ifdef __cplusplus
 }

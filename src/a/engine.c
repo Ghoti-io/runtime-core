@@ -150,6 +150,7 @@ GRCORE_Result grcore_engine_register(GRCORE_Context * context,
         grcore_context_add_root_source(context, &grcore_guest_root_source, stack);
     if (r == GRCORE_OK) {
       grcore_context_set_run_return(context, guest_run_return);
+      grcore_context_set_runtime_poll_note(context, grcore_stack_note_runtime_poll);
       r = grcore_context_register(context, &grcore_guest_key, stack);
       if (r != GRCORE_OK) {
         grcore_context_remove_root_source(
