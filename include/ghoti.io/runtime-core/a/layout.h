@@ -29,7 +29,8 @@
  * context register, so the only offsets it may bake in are the ones this
  * descriptor states: the request word that the poll's fast path loads, and,
  * for calls between compiled functions (AD-28), the walk-start cell compiled
- * code stores into and the native-stack limit word it compares against. There
+ * code stores into and the native-stack limit word it compares against; and,
+ * for stores and allocations (`a/collector.h`), the collector cell. There
  * is deliberately no keyed-slot offset (AD-19): keyed state is found by key,
  * never by position.
  *
@@ -72,6 +73,10 @@ typedef struct GRCORE_JitLayout {
    *  may let the native stack reach, compared with `rsp` less the frame in each
    *  callable function's prologue (`a/compiled.h`). Zero means no limit. */
   uint32_t native_limit_offset;
+  /** Byte offset in a context of the collector cell (`a/collector.h`): the
+   *  attached heap's state block, `collector_cell_bytes` wide. */
+  uint32_t collector_cell_offset;
+  uint32_t collector_cell_bytes; ///< Its width: the pointer width.
 } GRCORE_JitLayout;
 
 /**

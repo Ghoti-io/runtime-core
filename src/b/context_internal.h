@@ -189,6 +189,15 @@ struct GRCORE_Context {
   /** The codec in force during a root enumeration (b/roots.h); after `seed`
    *  for the same reason `seed` is where it is. */
   const GRCORE_ValueCodec * root_codec;
+  /** The collector cell (a/collector.h): the attached heap's state block,
+   *  which compiled code reaches at the offset the layout descriptor reports.
+   *  Stored and handed back, never read through. After `root_codec` for the
+   *  reason `seed` is where it is. */
+  void * collector_cell;
+  /** The attached heap's descriptors, read in place; NULL when none is
+   *  attached. */
+  const struct GRCORE_BarrierDescriptor * collector_barrier;
+  const struct GRCORE_AllocDescriptor * collector_alloc;
 };
 
 /**

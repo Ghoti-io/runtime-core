@@ -1193,6 +1193,87 @@ record:
   pause, an unwind, a slow-path poll that continues, a debugger stop or a guard
   exit) and not before.
 
+### The collector cell and the store and allocation descriptors (`a/collector.h`)
+
+Compiled code is shared between the contexts of a group (AD-22) and stores
+references and allocates under whatever collector each context's heap runs.
+It cannot bake in the heap's address (code is shared) or find the heap by key
+on every store (AD-19 forbids a baked keyed-slot offset, and a lookup per
+store is not a barrier anyone can afford). So the context holds one
+pointer-wide word, the *collector cell*, at an offset the layout descriptor
+reports (`collector_cell_offset`, `collector_cell_bytes`). The attached heap
+stores there the address of its *state block*, which does not move for the
+life of the heap; compiled code loads the cell through the context register
+and reaches every field the descriptors name at an offset from it. The cell
+was added after every member whose offset code already bakes in, so none of
+those moved. This library stores the word, hands it back, and never reads
+through it (AD-1): the state block's layout is the heap's.
+
+The heap describes how to use the state block with two formats, both `free`
+and `@boundary engine`:
+
+- A **barrier descriptor**: the mode id and mode version, a store form, a
+  weak-read form, elision flags, a scratch-register mask, constants whose
+  meaning is the form's, and slow-path entries. The forms are a closed,
+  versioned set. Format version 1 has `NONE` (a plain store or load) and
+  `CALL` (call the entry, always correct). The production forms (an
+  incremental-update or snapshot sequence specified at instruction level)
+  join the set with the heap that uses them, with a new format version. The
+  elision flags are the only stores a code generator may emit plainly: the
+  value is statically not a reference, or the holder was allocated since the
+  last GC point. Unset means not sound.
+- An **allocation descriptor**: the same pair, a form (`CALL`, or `BUMP`),
+  the cursor's and the limit's offsets in the state block, the rounding,
+  the largest size the fast path serves, the header words to write (a
+  template, plus which word takes the type and which the size), and the
+  slow path, which is the heap's allocation entry and a GC point. The memory
+  between the cursor and the limit is zero. The heap forces every allocation
+  down the slow path by making the limit equal the cursor. That is how
+  torture, a deterministic trigger, an allocation hook and a quiet window's
+  bound take effect with no test on the fast path.
+
+`grcore_context_set_collector(context, state_block, barrier, alloc)` attaches
+(owner only, once, both descriptors checked and agreeing on the pair), and
+all NULL detaches. A code generator reads `grcore_context_barrier_descriptor`
+and `grcore_context_alloc_descriptor` at compile time. A form it does not know
+is never guessed at: it emits `CALL`. It records the descriptors' format
+version and pair in the code as a `GRCORE_CollectorStamp`.
+
+**Binding.** Before an engine runs code in a context it calls
+`grcore_collector_bind`, which refuses (`ERR_UNSUPPORTED`, naming what
+differs) code whose format version, mode id or mode version is not the
+attached heap's. Code is shared between contexts whose heaps may differ: one
+may have torture or barrier-verify on, under which a heap reports `CALL`.
+Anything that changes a form, a constant or an entry a heap reports
+therefore changes its mode version, and code compiled against one heap's
+descriptors never runs under a heap whose descriptors differ. The heap's
+side of that rule, filling the descriptors for each of its modes, is
+`runtime-heap`'s. Code that used neither descriptor is stamped
+`GRCORE_COLLECTOR_MODE_NONE` and binds to any context, including one with no
+collector attached.
+
+`test_collector.cpp` holds a stub code generator that emits a store, a
+value-word store, a weak read and an allocation from nothing but the layout
+descriptor and a context's descriptors, against a fake heap filled in every
+form. It checks:
+
+- the bump form's header, rounding and zeroed memory;
+- the fast-path bound;
+- the slow path forced by the limit;
+- each check's named fault;
+- each way a bind is refused.
+
+One further test attaches a cell that names an unmapped address, then runs,
+polls, snapshots and destroys the context with the collector still
+attached.
+
+**Rejected:** a key lookup per store; an address baked into code; a register
+dedicated to the heap in every backend (a register is the code generator's to
+spend, and the cell costs one load where it is needed); an inline macro in a
+public header (compiled into every consumer, so a barrier change rebuilds the
+world); a descriptor that is a small program (more than a closed set needs,
+and unverifiable).
+
 ## A, part 4: the precise walk of compiled frames (AD-17, AD-28, CAP-2)
 
 Compiled code calling compiled code leaves frames on the native stack that no

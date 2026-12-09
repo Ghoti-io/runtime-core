@@ -56,6 +56,7 @@
 #include <ghoti.io/runtime-core/a/code.h>
 #include <ghoti.io/runtime-core/a/code_pages.h>
 #include <ghoti.io/runtime-core/a/codemeta.h>
+#include <ghoti.io/runtime-core/a/collector.h>
 #include <ghoti.io/runtime-core/a/compiled.h>
 #include <ghoti.io/runtime-core/a/deopt.h>
 #include <ghoti.io/runtime-core/a/engine.h>

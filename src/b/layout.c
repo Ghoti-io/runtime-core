@@ -39,6 +39,8 @@ static const GRCORE_JitLayout layout = {
     true,
     (uint32_t)offsetof(GRCORE_Context, walk_cell),
     (uint32_t)offsetof(GRCORE_Context, native_limit),
+    (uint32_t)offsetof(GRCORE_Context, collector_cell),
+    (uint32_t)sizeof(((GRCORE_Context *)0)->collector_cell),
 };
 
 const GRCORE_JitLayout * grcore_jit_layout(void) {
