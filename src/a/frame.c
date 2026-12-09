@@ -180,7 +180,7 @@ bool grcore_frame_walk_next(
     size_t index;
     bool can_pair = have_guest && grcore_compiled_guest_index(&walk->pending, &index);
     bool paired = can_pair && index == walk->remaining - 1 &&
-        h.engine == walk->pending.engine &&
+        h.kind == GRCORE_FRAME_GUEST && h.engine == walk->pending.engine &&
         h.guest_function == walk->pending.site->guest_function;
     bool emit;
     if (paired) {
@@ -298,12 +298,13 @@ GRCORE_Result grcore_frame_slot_tagged(const GRCORE_AbstractFrame * frame,
     const GRCORE_CodeLocation * l = &one.frame_state[0];
     kind = l->kind == GRCORE_LOC_DEAD ? GRCORE_SLOT_RAW : l->slot_kind;
   } else {
-    if (grcore_stack_slot_get(stack, frame->frame, index, &value) != GRCORE_OK) {
+    GRCORE_FrameHeader h;
+    if (grcore_stack_slot_get(stack, frame->frame, index, &value) != GRCORE_OK ||
+        !grcore_stack_read_frame(stack, frame->frame, &h)) {
       return GRCORE_ERR_INVALID;
     }
-    kind = frame->descriptor->slot_kind != NULL
-        ? frame->descriptor->slot_kind(frame, index)
-        : GRCORE_SLOT_RAW;
+    kind = grcore_frame_slot_is_value(&h, frame, index) ? GRCORE_SLOT_VALUE
+                                                        : GRCORE_SLOT_RAW;
   }
   if (out_kind != NULL) {
     *out_kind = kind;
@@ -344,6 +345,13 @@ size_t grcore_frame_scope_count(const GRCORE_AbstractFrame * frame) {
    * frame by its site. A compiled frame with no guest frame has nothing to ask
    * the engine about. */
   if (frame->native_base != 0 && frame->guest_frame.offset == 0) {
+    return 0;
+  }
+  /* A continuation record is core's, and has no scopes of the engine's. */
+  GRCORE_FrameHeader h;
+  if (frame->native_base == 0 &&
+      (!grcore_stack_read_frame(readable_stack(frame), frame->frame, &h) ||
+          h.kind != GRCORE_FRAME_GUEST)) {
     return 0;
   }
   return frame->descriptor->scopes.scope_count(frame);

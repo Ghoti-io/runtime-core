@@ -1001,8 +1001,9 @@ TEST(StackSnapshot, PreviousFrameHeaderVersionIsRejectedBeforeRestore) {
   ASSERT_EQ(grcore_snapshot_blob(current.s, "runtime-core.guest", &data, &size), GRCORE_OK);
   ASSERT_GE(size, sizeof(uint64_t));
   // RGSTK001: 40-byte headers; RGSTK002: 48-byte headers, before the callback
-  // state (RC-2).
-  for (uint64_t old_magic : {UINT64_C(0x3130304B54534752), UINT64_C(0x3230304B54534752)}) {
+  // state (RC-2); RGSTK003: before the frame kind (RC-1).
+  for (uint64_t old_magic : {UINT64_C(0x3130304B54534752), UINT64_C(0x3230304B54534752),
+           UINT64_C(0x3330304B54534752)}) {
   std::vector<unsigned char> old_blob(static_cast<const unsigned char *>(data),
       static_cast<const unsigned char *>(data) + size);
   std::memcpy(old_blob.data(), &old_magic, sizeof old_magic);
@@ -1129,7 +1130,8 @@ Site identity_of(GRCORE_Stack * stack, GRCORE_FrameRef f) {
 bool same_site(const Site & a, const Site & b) {
   return a.id.function == b.id.function && a.id.offset == b.id.offset &&
       a.id.engine == b.id.engine && a.cb.step == b.cb.step &&
-      a.cb.poll_index == b.cb.poll_index && a.cb.in_callback == b.cb.in_callback;
+      a.cb.poll_index == b.cb.poll_index && a.cb.in_callback == b.cb.in_callback &&
+      a.cb.continuation == b.cb.continuation;
 }
 
 Site site(uint64_t f, uint64_t o, uint32_t engine, uint32_t step,

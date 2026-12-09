@@ -29,6 +29,7 @@
 #ifndef GHOTI_IO_GRCORE_SRC_A_GUEST_INTERNAL_H
 #define GHOTI_IO_GRCORE_SRC_A_GUEST_INTERNAL_H
 
+#include <ghoti.io/runtime-core/a/continuation.h>
 #include <ghoti.io/runtime-core/macros.h>
 
 #include <ghoti.io/runtime-core/a/activation.h>
@@ -66,7 +67,7 @@ static inline const GRCORE_Allocator * engine_allocator(const GRCORE_Context * c
 #define GRCORE_STACK_BASE 8u
 
 /** @brief The size of a frame header. */
-#define GRCORE_FRAME_HEADER 64u
+#define GRCORE_FRAME_HEADER 72u
 
 /** @brief The first buffer's size, in bytes. */
 #define GRCORE_STACK_INITIAL_BYTES 512u
@@ -91,9 +92,24 @@ typedef struct GRCORE_FrameHeader {
   uint32_t callback_poll; ///< The callback poll index of the latest poll.
   uint32_t callback_polls; ///< Polls made through the call object so far.
   uint32_t in_callback; ///< 1 while inside a host callback; otherwise 0, and
-                        ///< so are the three above.
-  uint32_t reserved;    ///< Zero; keeps the header 16-byte aligned.
+                        ///< so are the three above and `continuation`.
+  uint32_t continuation; ///< 0 in the callback's first body; c + 1 while (or,
+                        ///< in a record, before) continuation c runs.
+  uint32_t kind;        ///< GRCORE_FrameKind: 0 an engine's frame, 1 a
+                        ///< continuation record (a/continuation.h).
+  uint32_t reserved;    ///< Zero; pads the header to a whole number of slots.
 } GRCORE_FrameHeader;
+
+/** @brief Whether slot `index` of a frame holds a reference. A record's kinds
+ *  are core's (a/continuation.h), never the engine's descriptor's. */
+/** @brief Enters a host callback at `step`, in its first body
+ *  (`continuation` 0) or in continuation c (c + 1). The frame must be live and
+ *  owned; every caller has checked both. */
+void grcore_stack_enter_callback(GRCORE_Stack * stack, GRCORE_FrameRef frame,
+    uint32_t step, uint32_t continuation);
+
+bool grcore_frame_slot_is_value(const GRCORE_FrameHeader * h,
+    const GRCORE_AbstractFrame * frame, size_t index);
 
 /** @brief The registry, entry slots and retired list of one context
  *   (registry.c). */

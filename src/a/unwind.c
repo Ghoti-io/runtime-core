@@ -42,7 +42,9 @@ GRCORE_Result grcore_unwind_frames(
     if (!grcore_stack_hook_frame(stack, top, 0, &frame, &h)) {
       return GRCORE_ERR_INTERNAL;
     }
-    if (grcore_engine_unwind(frame.descriptor) != NULL) {
+    /* A record is core's: the engine's hook is for its own frames. Popping a
+     * record runs no continuation (a limit unwind, AD-23). */
+    if (h.kind == GRCORE_FRAME_GUEST && grcore_engine_unwind(frame.descriptor) != NULL) {
       grcore_engine_unwind(frame.descriptor)(stack->context, &frame);
     }
     if (grcore_stack_pop(stack) != GRCORE_OK) {

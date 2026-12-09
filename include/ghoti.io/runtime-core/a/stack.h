@@ -119,9 +119,12 @@ typedef struct GRCORE_PollIdentity {
  * invocation within the operation at the identity's `offset`, in the order the
  * language reference gives, and `poll_index` is the index of the latest poll
  * the callback made through its call object (::grcore_runtime_poll), counted
- * from 0 when the callback began or its continuation resumed. Otherwise all
- * three are zero. A poll site inside a callback is (function, offset, engine,
- * step, poll_index): the identity and this, equal member for member.
+ * from 0 when the callback began or its continuation resumed. `continuation`
+ * is 0 while the callback's own body runs and c + 1 while its continuation c
+ * runs (::grcore_continuation_resume), so poll k before a `PENDING` return and
+ * poll k in the continuation are different sites. Otherwise all four are
+ * zero. A poll site inside a callback is (function, offset, engine, step,
+ * continuation, poll_index): the identity and this, equal member for member.
  *
  * It is a struct of its own, not members of ::GRCORE_PollIdentity, because
  * that one is written positionally in many places and a new member would make
@@ -131,6 +134,8 @@ typedef struct GRCORE_CallbackPosition {
   uint32_t step;        ///< The dispatch step.
   uint32_t poll_index;  ///< The callback poll index.
   uint32_t in_callback; ///< 1 inside a host callback, else 0.
+  uint32_t continuation; ///< 0 in the callback's first body; c + 1 in its
+                         ///< continuation c (a/continuation.h).
 } GRCORE_CallbackPosition;
 
 /**
@@ -296,8 +301,9 @@ GRCORE_API GRCORE_Result grcore_stack_slot_get(const GRCORE_Stack * stack,
  * @param frame The frame.
  * @param index From zero to the slot count minus one.
  * @param value The value.
- * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID; the slot is untouched on a
- *   refusal.
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID, also for a continuation record
+ *   (a/continuation.h), whose slots only its own calls write; the slot is
+ *   untouched on a refusal.
  */
 GRCORE_API GRCORE_Result grcore_stack_slot_set(GRCORE_Stack * stack,
     GRCORE_FrameRef frame, size_t index, uint64_t value);
@@ -311,8 +317,8 @@ GRCORE_API GRCORE_Result grcore_stack_slot_set(GRCORE_Stack * stack,
  *
  * @param stack The stack. The caller must own its context.
  * @param frame The frame.
- * @return The first slot; NULL for a frame that is invalid, has no slots, or
- *   a non-owner.
+ * @return The first slot; NULL for a frame that is invalid, has no slots, is
+ *   a continuation record, or a non-owner.
  */
 GRCORE_API uint64_t * grcore_stack_slots(GRCORE_Stack * stack, GRCORE_FrameRef frame);
 
@@ -339,7 +345,8 @@ GRCORE_API GRCORE_Result grcore_stack_engine(const GRCORE_Stack * stack,
  * @param stack The stack. The caller must own its context.
  * @param frame The frame.
  * @param identity The identity.
- * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes).
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes), also for a
+ *   continuation record, whose position is fixed at its push.
  */
 GRCORE_API GRCORE_Result grcore_stack_set_identity(
     GRCORE_Stack * stack, GRCORE_FrameRef frame, GRCORE_PollIdentity identity);
@@ -393,8 +400,10 @@ GRCORE_API GRCORE_Result grcore_stack_identity(const GRCORE_Stack * stack,
  *
  * An engine calls it when it invokes a host callback from the operation the
  * frame is at, with the callback's dispatch step, and again with the same step
- * when that callback's continuation resumes. Either way the callback poll
- * index restarts at 0. The frame's identity then carries the step and the
+ * when that callback's continuation resumes (::grcore_continuation_resume
+ * does that itself, entering the continuation). Either way the callback poll
+ * index restarts at 0; this call always enters the callback's first body
+ * (`continuation` 0). The frame's identity then carries the step and the
  * index until ::grcore_stack_callback_end, or until the frame records another
  * position. It is read with ::grcore_stack_callback_position.
  *
@@ -402,7 +411,8 @@ GRCORE_API GRCORE_Result grcore_stack_identity(const GRCORE_Stack * stack,
  * @param frame The frame (the innermost, in the protocol; any live frame is
  *   accepted).
  * @param step The dispatch step.
- * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes).
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes), also for a
+ *   continuation record, whose position is fixed at its push.
  */
 GRCORE_API GRCORE_Result grcore_stack_callback_begin(
     GRCORE_Stack * stack, GRCORE_FrameRef frame, uint32_t step);
@@ -413,7 +423,8 @@ GRCORE_API GRCORE_Result grcore_stack_callback_begin(
  *
  * @param stack The stack. The caller must own its context.
  * @param frame The frame.
- * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes).
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID (nothing changes), also for a
+ *   continuation record.
  */
 GRCORE_API GRCORE_Result grcore_stack_callback_end(
     GRCORE_Stack * stack, GRCORE_FrameRef frame);
@@ -434,8 +445,9 @@ GRCORE_API GRCORE_Result grcore_stack_callback_position(const GRCORE_Stack * sta
  *
  * Records (`function`, `offset`) in the top frame, then polls. A position other
  * than the frame's last leaves any host callback the frame was in, as for
- * ::grcore_stack_set_identity. When the poll
- * has something to say, the location it reports for a pause or an unwind is
+ * ::grcore_stack_set_identity. A continuation record on top (a callee with
+ * no guest frame is running) is not moved: it keeps the position of the
+ * operation it continues. When the poll has something to say, the location it reports for a pause or an unwind is
  * what the top frame's engine descriptor says that identity is; the
  * descriptor is not consulted on the fast path. With no frames (the stack is
  * empty, or no engine is registered) it polls exactly as ::grcore_poll does,

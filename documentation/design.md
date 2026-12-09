@@ -478,10 +478,10 @@ was.
 **The guest stack is a byte buffer of frames, named by offsets (AD-8, AD-17).**
 A call from guest code to guest code pushes a frame, so an interpreter never
 recurses in C to make it, and a pause is just a return: the whole position is
-data on the stack. A frame is a 64-byte header (the caller's offset, the poll
+data on the stack. A frame is a 72-byte header (the caller's offset, the poll
 identity, the frame size, the engine id, the slot count, the engine's function id
-that pairs the frame with compiled code, a tag, and where in a host callback
-the frame is) followed by 64-bit slots. A
+that pairs the frame with compiled code, a tag, where in a host callback
+the frame is, and the frame's kind) followed by 64-bit slots. A
 consumer holds a `GRCORE_FrameRef`, an offset, never an address, because the
 stack grows by allocating a bigger buffer, copying and freeing the old one.
 `grcore_stack_slots` hands out an address anyway, for an interpreter's inner
@@ -576,8 +576,43 @@ every such initialiser incomplete. A frame that records another position has
 left the callback, so a step can never be read against an operation it does
 not belong to; one that polls again at the same position keeps it, which is
 what a retried step needs. The snapshot carries the callback state with the
-header (its blob is `RGSTK003`), and a restore refuses a header whose state is
-inconsistent.
+header, and a restore refuses a header whose state is inconsistent.
+
+**A host callback that needs guest code leaves a record, not a C frame (AD-23,
+AD-17).** A callback (a native, or a type's operation) that wants a guest
+function called does not call it from C: it returns `PENDING` to its engine,
+naming the call, a continuation to run with the result, and the values the
+continuation needs. The engine asks core to keep that as a record
+(`grcore_continuation_push`) and runs the callee in an ordinary guest frame
+above it. No host C frame is live meanwhile, so a pause, a resume on another
+thread, a snapshot and a limit unwind cross the record as they cross any
+frame. The record is a frame of a second kind, `GRCORE_FRAME_BOUNDARY`, named
+by the header's last word; an engine's own frames are `GRCORE_FRAME_GUEST`.
+There is no third kind, and a restore refuses a kind it does not know. A
+record's slots are fixed: the format version, the callback's registered id,
+the continuation index, the dispatch step, the callee's status (running,
+returned, raised), the count of saved values, the delivered value, then the
+saved values. The last two are references and the rest are raw. Core reads a record by that layout
+everywhere a frame's slots are read (roots, the snapshot, `grcore_frame_slot`)
+and never calls the engine's descriptor hooks (`slot_kind`, `roots`, `unwind`,
+scopes) for one. Its position is the operation it continues, fixed at its
+push: the slot and identity setters refuse a record, and a poll with a record
+on top does not move it. The callee's result is delivered once, at the top;
+`grcore_continuation_resume` pops the record and restarts the callback poll
+index of the frame below, which then names the continuation it runs: a callback
+position carries `continuation`, 0 in the callback's own body and c + 1 in its
+continuation c, so poll k before the `PENDING` return and poll k in the
+continuation are different sites, which a recorder, a breakpoint at a poll and
+a count of host hooks per operation all need (an amendment to AD-18's poll
+identity). A limit unwind pops a record and runs no
+continuation. Records of a chain (a callee with no guest frame that itself
+returns `PENDING`) stack, innermost on top. A heap object chained from the
+execution, as a first engine kept it, was rejected: a frame needs no heap
+allocation at `PENDING`, is found by the walk that finds every other position,
+and is popped by the same unwind, and a record never has to outlive the frame
+it continues. The stack snapshot's blob is `RGSTK004`, and a restore checks a
+record's version, status and count, and that its header's position is the
+one its slots name.
 
 Alternatives considered and rejected:
 

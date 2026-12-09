@@ -204,7 +204,7 @@ static void guest_enumerate(
       size_t index;
       bool can_pair = grcore_compiled_guest_index(&cf, &index);
       if (have_guest && can_pair && index == remaining - 1 &&
-          h.engine == cf.engine &&
+          h.kind == GRCORE_FRAME_GUEST && h.engine == cf.engine &&
           h.guest_function == cf.site->guest_function) {
         visit_engine_compiled(context, stack, &cf, visitor);
         have = next_compiled(&walk, &cf);
@@ -226,9 +226,9 @@ static void guest_enumerate(
     }
     const GRCORE_EngineDescriptor * d = frame.descriptor;
     use_codec(context, d);
-    if (!paired && visitor->slot != NULL && d->slot_kind != NULL) {
+    if (!paired && visitor->slot != NULL) {
       for (size_t i = 0; i < h.slot_count; i++) {
-        if (d->slot_kind(&frame, i) == GRCORE_SLOT_VALUE) {
+        if (grcore_frame_slot_is_value(&h, &frame, i)) {
           uint64_t * slot = (uint64_t *)(void *)(stack->buffer + ref.offset +
               GRCORE_FRAME_HEADER + 8u * i);
           visitor->slot(visitor->user, slot);
@@ -237,7 +237,7 @@ static void guest_enumerate(
     }
     /* The engine's own roots for the frame (an open upvalue, a side table) are
      * the frame's whether or not its slots are stale. */
-    if (grcore_engine_roots(d) != NULL) {
+    if (h.kind == GRCORE_FRAME_GUEST && grcore_engine_roots(d) != NULL) {
       grcore_engine_roots(d)(context, &frame, visitor);
     }
     ref.offset = (size_t)h.prev;

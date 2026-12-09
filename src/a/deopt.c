@@ -525,6 +525,7 @@ GRCORE_Result grcore_compiled_rebuild(GRCORE_Context * context,
     }
     size_t index = SIZE_MAX;
     if (!grcore_compiled_guest_index(&cf, &index) || index >= stack->frame_count ||
+        h.kind != GRCORE_FRAME_GUEST ||
         h.engine != cf.engine || h.guest_function != cf.site->guest_function ||
         h.slot_count != cf.site->frame_state_count ||
         (cf.identity.engine != 0 && cf.identity.engine != h.engine)) {
