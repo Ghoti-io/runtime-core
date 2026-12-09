@@ -30,6 +30,17 @@
  * to any one context. Its ports are charged to that meter. Shared regions and
  * group policy attach here in later stories.
  *
+ * The group's meter is a payer of its own (AD-13, AD-20): what group-level
+ * code allocates or maps through the group's allocator and page provider,
+ * and bytes a host library holds for several contexts at once and charges
+ * with grcore_group_charge(), are on it and on no context's. It may have a
+ * limit, which refuses an allocation, a mapping or a charge that would pass
+ * it. Every entry that charges, releases or reads the meter, and setting its
+ * limit, may be called from any thread, including one that owns no context,
+ * and from several threads at once: the meter is updated with atomics, and a
+ * charge is tested against the limit and made in one atomic step, so threads
+ * racing for the last bytes under the limit never pass it together.
+ *
  * Contexts of one group may be created and destroyed on different threads at
  * once. Destroying the group is the host's job, after every context is gone,
  * and needs quiescence: no create or destroy of a context of that group may be
@@ -42,6 +53,7 @@
 #include <ghoti.io/runtime-core/macros.h>
 
 #include <ghoti.io/runtime-core/allocator.h>
+#include <ghoti.io/runtime-core/b/options.h>
 #include <ghoti.io/runtime-core/b/page.h>
 #include <ghoti.io/runtime-core/core.h>
 
@@ -75,8 +87,9 @@ GRCORE_API GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
  *
  * @param group The group.
  * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL or a group that still
- *   has contexts or live ports (a port outlives its context for as long as
- *   anyone holds a reference to it); the group is then unchanged.
+ *   has contexts, live ports (a port outlives its context for as long as
+ *   anyone holds a reference to it) or bytes charged with
+ *   grcore_group_charge() and not released; the group is then unchanged.
  */
 GRCORE_API GRCORE_Result grcore_group_destroy(GRCORE_Group * group);
 
@@ -138,6 +151,74 @@ GRCORE_API uint64_t grcore_group_memory_peak(const GRCORE_Group * group);
  * @return The count; zero for NULL.
  */
 GRCORE_API uint64_t grcore_group_memory_blocks(const GRCORE_Group * group);
+
+/**
+ * @brief Charges the group's meter for bytes a host library holds on behalf
+ *   of several of the group's contexts (a compiled module they share, say),
+ *   so that they are counted once, on the group, and on no context.
+ *
+ * Refused like an allocation: if the charge would take the meter past the
+ * group's limit nothing is charged and the refusal is counted. A charge adds
+ * bytes, not a block. Any thread.
+ *
+ * @param group The group.
+ * @param bytes The bytes to charge; zero charges nothing and succeeds.
+ * @return ::GRCORE_OK, ::GRCORE_ERR_INVALID for NULL, or ::GRCORE_ERR_OOM when
+ *   the limit refuses it.
+ */
+GRCORE_API GRCORE_Result grcore_group_charge(GRCORE_Group * group,
+    uint64_t bytes);
+
+/**
+ * @brief Gives back bytes charged with grcore_group_charge(). Any thread.
+ *
+ * @param group The group.
+ * @param bytes The bytes to release; zero releases nothing and succeeds.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL or for more bytes
+ *   than are charged and not yet released; nothing changes then.
+ */
+GRCORE_API GRCORE_Result grcore_group_release(GRCORE_Group * group,
+    uint64_t bytes);
+
+/**
+ * @brief Bytes charged with grcore_group_charge() and not yet released. They
+ *   are part of grcore_group_memory_in_use().
+ *
+ * @param group The group.
+ * @return The byte count; zero for NULL.
+ */
+GRCORE_API uint64_t grcore_group_memory_charged(const GRCORE_Group * group);
+
+/**
+ * @brief Sets the group's memory limit: an allocation, mapping or charge that
+ *   would take grcore_group_memory_in_use() past it is refused. A group has
+ *   no reserve and no memory request; there is no run to stop, so the limit
+ *   is a hard one. Lowering it below what is in use refuses every new charge
+ *   until enough is given back, and takes nothing away. Any thread.
+ *
+ * @param group The group.
+ * @param bytes The limit, or ::GRCORE_UNLIMITED (the default).
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL.
+ */
+GRCORE_API GRCORE_Result grcore_group_set_memory_limit(GRCORE_Group * group,
+    uint64_t bytes);
+
+/**
+ * @brief The group's memory limit.
+ *
+ * @param group The group.
+ * @return The limit; ::GRCORE_UNLIMITED if unset or `group` is NULL.
+ */
+GRCORE_API uint64_t grcore_group_memory_limit(const GRCORE_Group * group);
+
+/**
+ * @brief How many allocations, mappings and charges the group's limit has
+ *   refused.
+ *
+ * @param group The group.
+ * @return The count; zero for NULL.
+ */
+GRCORE_API uint64_t grcore_group_memory_refusals(const GRCORE_Group * group);
 
 #ifdef __cplusplus
 }

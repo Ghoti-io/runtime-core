@@ -178,6 +178,45 @@ are the runtime's, not the guest's. Context-independent code is charged to
 the group (AD-13); how a context's usage rolls up into its group's is the
 nested-budget story's decision.
 
+**The test against the budget and the charge are one step.** The counting
+pair reserves the bytes on its meter with a compare-and-swap that also tests
+them against the budget and its reserve, and only then asks the base; a base
+that fails gives the reservation back. Before, the test was a load and the
+charge a later add, so two threads allocating through one meter could both
+see room for the last bytes and both take them. A context has one owner, so
+that could not happen to a context's meter, but a group's is shared by every
+thread that compiles or loads for the group's contexts. A reading of the
+meter taken during an allocation whose base then fails may include its bytes
+for that moment.
+
+**The group's meter is a payer of its own** (AD-13, AD-20). Three things are
+charged to it and to no context: what group-level code allocates through
+`grcore_group_allocator`, what it maps through `grcore_group_page_provider`,
+and bytes a host library holds on behalf of several contexts at once (a
+compiled module two contexts share, an engine's shared code cache), which it
+charges with `grcore_group_charge` and gives back with `grcore_group_release`.
+A shared module is therefore counted once, on the group, however many contexts
+use it. A charge is bytes, not a block. `grcore_group_memory_charged` reports
+what is charged and not released; a release of more than that is refused and
+changes nothing, so a host's mistake cannot take the meter below what its
+allocations hold. A group with bytes still charged cannot be destroyed, as one
+with contexts or ports cannot.
+
+`grcore_group_set_memory_limit` gives the meter a limit, unlimited by default.
+An allocation, mapping or charge that would pass it is refused (NULL, or
+`ERR_OOM` from a charge) and counted in `grcore_group_memory_refusals`. A
+group has no reserve and no memory request: a request is how a running
+context is told to stop, and a group runs nothing, so its limit is a hard
+one. Lowering it below what is in use takes nothing away and refuses new
+charges until enough is released. Every one of these entries, and the
+group's allocator and provider, may be used from any thread, including one
+that owns no context, and from several at once. `test_group_meter.cpp` runs
+eight such threads allocating, mapping, charging and releasing, and checks
+that the meter returns to where it started (under TSan that is also the race
+check). Eight more threads race for room under a limit that fits one
+charge, and the high-water mark must not pass the limit; with the test and
+the charge as separate steps, that fails.
+
 **Page provider.** `runtime-heap` and `runtime-jit` obtain pages only through
 the provider the context hands them (AD-13), so their memory is counted
 without either library knowing how. The default is anonymous `mmap`,

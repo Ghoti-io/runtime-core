@@ -51,12 +51,6 @@ static void note_peak(GRCORE_Meter * m, uint64_t value) {
   }
 }
 
-static void meter_add(GRCORE_Meter * m, uint64_t bytes, uint64_t blocks) {
-  uint64_t now = __atomic_add_fetch(&m->in_use, bytes, __ATOMIC_RELAXED);
-  __atomic_add_fetch(&m->blocks, blocks, __ATOMIC_RELAXED);
-  note_peak(m, now);
-}
-
 static void meter_sub(GRCORE_Meter * m, uint64_t bytes, uint64_t blocks) {
   __atomic_sub_fetch(&m->in_use, bytes, __ATOMIC_RELAXED);
   __atomic_sub_fetch(&m->blocks, blocks, __ATOMIC_RELAXED);
@@ -78,32 +72,45 @@ uint64_t grcore_meter_blocks(const GRCORE_Meter * meter) {
   return __atomic_load_n(&meter->blocks, __ATOMIC_RELAXED);
 }
 
-/* Whether charging `add` more bytes would pass the budget and its reserve.
- * Nothing is charged for a refusal. The check and the charge are not one
- * atomic step, so two threads allocating at once through one context can
- * overshoot the reserve by what they race over; a context has one owner, so
- * its own allocations never do (AD-6). */
-static bool refuse(GRCORE_Counting * c, uint64_t add) {
+/* Reserves `add` bytes on the meter if that keeps it within the budget and
+ * its reserve. The test and the charge are one compare-and-swap, so threads
+ * charging one meter at once (a group's, AD-13) can never take it past the
+ * cap together, whichever of them is refused. With no limit there is nothing
+ * to test and the bytes are added. Nothing is reserved, and the refusal is
+ * counted, when it would pass the cap. A reservation whose allocation then
+ * fails is given back with `unreserve`; `in_use` holds it meanwhile, which
+ * only a reading taken during the call can see. */
+static bool reserve(GRCORE_Counting * c, uint64_t add) {
   uint64_t limit = __atomic_load_n(&c->limit, __ATOMIC_RELAXED);
   if (limit == UINT64_MAX) {
-    return false;
-  }
-  uint64_t reserve = __atomic_load_n(&c->reserve, __ATOMIC_RELAXED);
-  uint64_t cap = reserve > UINT64_MAX - limit ? UINT64_MAX : limit + reserve;
-  uint64_t now = __atomic_load_n(&c->meter->in_use, __ATOMIC_RELAXED);
-  if (add > cap || now > cap - add) {
-    __atomic_add_fetch(&c->refusals, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&c->meter->in_use, add, __ATOMIC_RELAXED);
     return true;
   }
-  return false;
+  uint64_t reserve_bytes = __atomic_load_n(&c->reserve, __ATOMIC_RELAXED);
+  uint64_t cap = reserve_bytes > UINT64_MAX - limit ? UINT64_MAX : limit + reserve_bytes;
+  uint64_t now = __atomic_load_n(&c->meter->in_use, __ATOMIC_RELAXED);
+  do {
+    if (add > cap || now > cap - add) {
+      __atomic_add_fetch(&c->refusals, 1, __ATOMIC_RELAXED);
+      return false;
+    }
+  } while (!__atomic_compare_exchange_n(&c->meter->in_use, &now, now + add, 1,
+      __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+  return true;
 }
 
-/* After a charge: past the budget raises the memory request, which the next
- * slow poll turns into a verdict. */
-static void note_over(GRCORE_Counting * c) {
+static void unreserve(GRCORE_Counting * c, uint64_t bytes) {
+  __atomic_sub_fetch(&c->meter->in_use, bytes, __ATOMIC_RELAXED);
+}
+
+/* After a reservation is kept: the block, the high-water mark, and past the
+ * budget the memory request, which the next slow poll turns into a verdict. */
+static void kept(GRCORE_Counting * c, uint64_t blocks) {
+  __atomic_add_fetch(&c->meter->blocks, blocks, __ATOMIC_RELAXED);
+  uint64_t now = __atomic_load_n(&c->meter->in_use, __ATOMIC_RELAXED);
+  note_peak(c->meter, now);
   uint64_t limit = __atomic_load_n(&c->limit, __ATOMIC_RELAXED);
-  if (c->request_word != NULL && limit != UINT64_MAX &&
-      __atomic_load_n(&c->meter->in_use, __ATOMIC_RELAXED) > limit) {
+  if (c->request_word != NULL && limit != UINT64_MAX && now > limit) {
     __atomic_fetch_or(c->request_word,
         UINT64_C(1) << GRCORE_REQUEST_MEMORY, __ATOMIC_RELEASE);
   }
@@ -112,11 +119,11 @@ static void note_over(GRCORE_Counting * c) {
 static void * counted_finish(GRCORE_Counting * c, unsigned char * raw,
     size_t size) {
   if (raw == NULL) {
+    unreserve(c, size);
     return NULL;
   }
   memcpy(raw, &size, sizeof size);
-  meter_add(c->meter, size, 1);
-  note_over(c);
+  kept(c, 1);
   return raw + HEADER;
 }
 
@@ -125,7 +132,7 @@ static void * counted_malloc(void * ctx, size_t size) {
   if (size > SIZE_MAX - HEADER) {
     return NULL;
   }
-  if (refuse(c, size)) {
+  if (!reserve(c, size)) {
     return NULL;
   }
   const GRCORE_Allocator * b = c->base_allocator;
@@ -137,7 +144,7 @@ static void * counted_calloc(void * ctx, size_t nitems, size_t size) {
   if (size != 0 && nitems > (SIZE_MAX - HEADER) / size) {
     return NULL;
   }
-  if (refuse(c, (uint64_t)nitems * size)) {
+  if (!reserve(c, (uint64_t)nitems * size)) {
     return NULL;
   }
   const GRCORE_Allocator * b = c->base_allocator;
@@ -157,17 +164,19 @@ static void * counted_realloc(void * ctx, void * ptr, size_t size) {
   unsigned char * raw = (unsigned char *)ptr - HEADER;
   size_t old;
   memcpy(&old, raw, sizeof old);
-  if (size > old && refuse(c, size - old)) {
+  if (size > old && !reserve(c, size - old)) {
     return NULL;
   }
   unsigned char * grown = b->realloc_fn(b->ctx, raw, size + HEADER);
   if (grown == NULL) {
+    if (size > old) {
+      unreserve(c, size - old);
+    }
     return NULL;
   }
   memcpy(grown, &size, sizeof size);
   if (size >= old) {
-    meter_add(c->meter, size - old, 0);
-    note_over(c);
+    kept(c, 0);
   } else {
     meter_sub(c->meter, old - size, 0);
   }
@@ -192,14 +201,15 @@ static void * counted_map(void * ctx, size_t size) {
       size % c->pages.page_size != 0) {
     return NULL;
   }
-  if (refuse(c, size)) {
+  if (!reserve(c, size)) {
     return NULL;
   }
   void * p = c->base_pages->map(c->base_pages->ctx, size);
-  if (p != NULL) {
-    meter_add(c->meter, size, 1);
-    note_over(c);
+  if (p == NULL) {
+    unreserve(c, size);
+    return NULL;
   }
+  kept(c, 1);
   return p;
 }
 
@@ -261,6 +271,18 @@ uint64_t grcore_counting_limit(const GRCORE_Counting * counting) {
 
 uint64_t grcore_counting_reserve(const GRCORE_Counting * counting) {
   return __atomic_load_n(&counting->reserve, __ATOMIC_RELAXED);
+}
+
+bool grcore_counting_charge(GRCORE_Counting * counting, uint64_t bytes) {
+  if (!reserve(counting, bytes)) {
+    return false;
+  }
+  kept(counting, 0);
+  return true;
+}
+
+void grcore_counting_uncharge(GRCORE_Counting * counting, uint64_t bytes) {
+  meter_sub(counting->meter, bytes, 0);
 }
 
 uint64_t grcore_counting_refusals(const GRCORE_Counting * counting) {

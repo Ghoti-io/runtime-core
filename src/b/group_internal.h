@@ -48,6 +48,9 @@ struct GRCORE_Group {
   GRCORE_HandleTable handles; ///< The cross-heap handle table (b/handles.h).
   uint64_t master_seed;       ///< The seed sequence's master (b/seeds.h).
   uint64_t seed_counter;      ///< Draws taken; touched only through `__atomic`.
+  /** Bytes charged with grcore_group_charge() and not released; touched only
+   * through `__atomic`. */
+  GRCORE_ALIGN8 uint64_t charged;
 };
 
 /** @brief The next draw of the group's sequence: a new context's seed. */

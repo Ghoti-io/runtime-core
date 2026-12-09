@@ -52,6 +52,7 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   g->contexts = 0;
   g->ports = 0;
   g->seed_counter = 0;
+  g->charged = 0;
   if (!grcore_entropy(&g->master_seed, sizeof g->master_seed)) {
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_IO;
@@ -68,7 +69,8 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
 
 GRCORE_Result grcore_group_destroy(GRCORE_Group * group) {
   if (group == NULL || grcore_group_context_count(group) != 0 ||
-      grcore_group_port_count(group) != 0) {
+      grcore_group_port_count(group) != 0 ||
+      grcore_group_memory_charged(group) != 0) {
     return GRCORE_ERR_INVALID;
   }
   grcore_handles_table_destroy(&group->handles);
@@ -119,4 +121,58 @@ uint64_t grcore_group_memory_peak(const GRCORE_Group * group) {
 
 uint64_t grcore_group_memory_blocks(const GRCORE_Group * group) {
   return group == NULL ? 0 : grcore_meter_blocks(&group->meter);
+}
+
+GRCORE_Result grcore_group_charge(GRCORE_Group * group, uint64_t bytes) {
+  if (group == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  if (bytes == 0) {
+    return GRCORE_OK;
+  }
+  if (!grcore_counting_charge(&group->counting, bytes)) {
+    return GRCORE_ERR_OOM;
+  }
+  __atomic_add_fetch(&group->charged, bytes, __ATOMIC_RELAXED);
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_group_release(GRCORE_Group * group, uint64_t bytes) {
+  if (group == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  /* Taken off `charged` first, and only if that many are there, so a release
+   * of more than was charged changes nothing, even racing other releases. The
+   * meter then always holds at least what `charged` says. */
+  uint64_t held = __atomic_load_n(&group->charged, __ATOMIC_RELAXED);
+  do {
+    if (bytes > held) {
+      return GRCORE_ERR_INVALID;
+    }
+  } while (!__atomic_compare_exchange_n(&group->charged, &held, held - bytes,
+      1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+  grcore_counting_uncharge(&group->counting, bytes);
+  return GRCORE_OK;
+}
+
+uint64_t grcore_group_memory_charged(const GRCORE_Group * group) {
+  return group == NULL ? 0 : __atomic_load_n(&group->charged, __ATOMIC_RELAXED);
+}
+
+GRCORE_Result grcore_group_set_memory_limit(GRCORE_Group * group,
+    uint64_t bytes) {
+  if (group == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  grcore_counting_set_limit(&group->counting, bytes, 0);
+  return GRCORE_OK;
+}
+
+uint64_t grcore_group_memory_limit(const GRCORE_Group * group) {
+  return group == NULL ? GRCORE_UNLIMITED
+                       : grcore_counting_limit(&group->counting);
+}
+
+uint64_t grcore_group_memory_refusals(const GRCORE_Group * group) {
+  return group == NULL ? 0 : grcore_counting_refusals(&group->counting);
 }

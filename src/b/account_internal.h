@@ -36,6 +36,7 @@
 #include <ghoti.io/runtime-core/allocator.h>
 #include <ghoti.io/runtime-core/b/page.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -113,6 +114,18 @@ uint64_t grcore_counting_limit(const GRCORE_Counting * counting);
 uint64_t grcore_counting_reserve(const GRCORE_Counting * counting);
 /** @brief Allocations refused so far (relaxed load). */
 uint64_t grcore_counting_refusals(const GRCORE_Counting * counting);
+
+/**
+ * @brief Charges bytes that are not an allocation to the pair's meter, tested
+ *   against its budget and reserve as an allocation is and in the same atomic
+ *   step. A charge adds no block.
+ *
+ * @return False, with nothing charged and the refusal counted, when it would
+ *   pass them.
+ */
+bool grcore_counting_charge(GRCORE_Counting * counting, uint64_t bytes);
+/** @brief Takes bytes charged with grcore_counting_charge() off the meter. */
+void grcore_counting_uncharge(GRCORE_Counting * counting, uint64_t bytes);
 
 #ifdef __cplusplus
 }
