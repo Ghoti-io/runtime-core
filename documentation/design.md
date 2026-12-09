@@ -1990,9 +1990,36 @@ one engine could not be checked under another. What its instances *do*
 version, slot and raw-byte counts, flags for `thread_safe` and value copy
 semantics, `user`, a finalizer, and the pair of hooks that write the raw
 bytes into a snapshot), and each engine appends only its operation table.
-Every slot is strong; a weak reference is an engine-owned weak object an
-instance holds strongly. The header is in B because a host writes it: it is
-part of the embedding surface, not of the frame protocol.
+A slot is strong unless the header lists it in `weak_slots`. The header is in
+B because a host writes it: it is part of the embedding surface, not of the
+frame protocol.
+
+**Weak slots are declared, in the instance.** A host type that caches guest
+values without keeping them alive needs weak slots, and the first answer, a
+weak object of the engine's own per weak slot, costs an allocation and an
+indirection per slot and a collector entry per object. So the header lists the
+weak indices (`weak_slots`, strictly increasing, below `slot_count`, so the
+check is one pass with no allocation and a repeat is refused rather than
+folded), and the slots stay in the instance. Three things follow from keeping
+the declaration engine-neutral:
+
+- *Placement is core's.* `grcore_host_type_slot_place` puts the strong slots
+  first and the weak ones after them, each in index order. The weak slots are
+  then one run, which is the form a collector's per-object weak range takes
+  (the heap's `GRHEAP_WEAK_RANGE` reads first offset and count from the
+  object), and two engines agree on where every slot is.
+- *The encoding is the engine's.* A weak slot holds the same value word a
+  strong one does and is judged through the engine's value codec, so the
+  header names no codec.
+- *No host code runs at a clearing.* The header has no cleared callback. The
+  host sees an emptied slot by reading it; an engine that must react does it
+  in a hook of its own that runs no host or guest code, which is the
+  collector's rule for anything that runs during a collection.
+
+Which slots are weak is declared metadata, so the table hash covers the list.
+It is appended only when the list is not empty, so every type without weak
+slots keeps the hash it had before they could be declared, and a snapshot
+taken then still checks.
 
 **The table is found by `size`, not by a member offset.** An engine's
 descriptor is the header followed by its table, which begins with its own

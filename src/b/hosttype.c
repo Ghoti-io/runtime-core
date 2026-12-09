@@ -69,6 +69,19 @@ GRCORE_Result grcore_host_type_check(
       (view.encode == NULL) != (view.decode == NULL)) {
     return GRCORE_ERR_INVALID;
   }
+  /* Strictly increasing and below the slot count: a slot listed twice or out
+   * of order is refused rather than read, which also bounds the count. */
+  if (view.weak_slot_count != 0) {
+    if (view.weak_slots == NULL || view.weak_slot_count > view.slot_count) {
+      return GRCORE_ERR_INVALID;
+    }
+    for (size_t i = 0; i < view.weak_slot_count; i++) {
+      if (view.weak_slots[i] >= view.slot_count ||
+          (i > 0 && view.weak_slots[i] <= view.weak_slots[i - 1])) {
+        return GRCORE_ERR_INVALID;
+      }
+    }
+  }
   if (out_view != NULL) {
     *out_view = view;
   }
@@ -145,6 +158,47 @@ GRCORE_Result grcore_host_type_hash(const GRCORE_HostType * type,
   h = fnv_u32(h, view.flags & (uint32_t)GRCORE_HOST_TYPE_FLAGS_KNOWN);
   h = fnv_u32(h, (uint32_t)op_count);
   h = fnv_u64(h, ops);
+  /* Weak slots are appended only when there are any, so a type with none
+   * keeps the hash it had before they could be declared. */
+  if (view.weak_slot_count != 0) {
+    static const char weak[] = "weak";
+    h = fnv_bytes(h, weak, sizeof weak - 1);
+    h = fnv_u32(h, (uint32_t)view.weak_slot_count);
+    for (size_t i = 0; i < view.weak_slot_count; i++) {
+      h = fnv_u32(h, view.weak_slots[i]);
+    }
+  }
   *out_hash = mix64(h);
+  return GRCORE_OK;
+}
+
+/* How many of the weak indices are below `index`, and whether `index` is one:
+ * a binary search of the increasing list. */
+static size_t weak_below(const GRCORE_HostType * view, uint32_t index, bool * is_weak) {
+  size_t lo = 0;
+  size_t hi = view->weak_slot_count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (view->weak_slots[mid] < index) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  *is_weak = lo < view->weak_slot_count && view->weak_slots[lo] == index;
+  return lo;
+}
+
+GRCORE_Result grcore_host_type_slot_place(
+    const GRCORE_HostType * type, uint32_t index, uint32_t * out_place) {
+  GRCORE_HostType view;
+  if (out_place == NULL || grcore_host_type_check(type, &view) != GRCORE_OK ||
+      index >= view.slot_count) {
+    return GRCORE_ERR_INVALID;
+  }
+  bool is_weak = false;
+  size_t below = weak_below(&view, index, &is_weak);
+  uint32_t strong = view.slot_count - (uint32_t)view.weak_slot_count;
+  *out_place = is_weak ? strong + (uint32_t)below : index - (uint32_t)below;
   return GRCORE_OK;
 }

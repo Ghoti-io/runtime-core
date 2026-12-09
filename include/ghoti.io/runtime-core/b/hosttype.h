@@ -34,8 +34,22 @@
  * pointer, its finalizer and the hooks that write its raw bytes into a
  * snapshot). What its instances *do* (its operators, attributes, calls) is
  * each engine's, in an operation table the engine appends after this header.
- * Every slot is strong; a weak reference is an engine-owned weak object that
- * an instance holds strongly.
+ *
+ * **Weak slots.** A slot is strong unless the header lists it in
+ * `weak_slots`. A weak slot does not keep what it names: once nothing else
+ * reaches the referent, a collection empties the slot, and a snapshot carries
+ * the referent only if something else does. The weak slots live in the
+ * instance itself, never in an object of their own. A weak slot holds the same
+ * value word a strong slot does, in the engine's own encoding and judged
+ * through the engine's value codec, so the header names no codec. Nothing the
+ * host supplies runs when a slot is emptied: the header has no clearing
+ * callback, and the host learns of it by reading the slot, which reads as
+ * empty. An engine that must react (to unlink a table entry, or queue a job
+ * for later) does it in a hook of its own that runs no host or guest code.
+ * Every engine places an instance's slots by ::grcore_host_type_slot_place,
+ * strong slots first and the weak slots after them as one run, so the run is
+ * what the engine declares to its collector as the instance's weak range, and
+ * two engines agree on where each slot is.
  *
  * **Layout.** An engine's descriptor is this header followed by the engine's
  * table, and the table begins with a `size_t` stating its own size:
@@ -174,6 +188,11 @@ struct GRCORE_HostType {
   GRCORE_HostFinalizeFn finalizer;  ///< NULL for none.
   GRCORE_HostEncodeFn encode;       ///< The raw bytes' snapshot form; with `decode`, or both NULL.
   GRCORE_HostDecodeFn decode;       ///< Reads what `encode` wrote; with `encode`, or both NULL.
+  /** The slot indices that are weak, in strictly increasing order, each below
+   *  `slot_count`; NULL for none. Read, not copied: it lives as long as the
+   *  header. */
+  const uint32_t * weak_slots;
+  size_t weak_slot_count;           ///< Entries of `weak_slots`.
 };
 
 /** @brief The smallest `size` accepted: every member through `user`. */
@@ -186,7 +205,8 @@ struct GRCORE_HostType {
  *   members the type uses.
  */
 #define GRCORE_HOST_TYPE_INIT(name, version)                                 \
-  { sizeof(GRCORE_HostType), name, version, 0u, 0u, 0u, NULL, NULL, NULL, NULL }
+  { sizeof(GRCORE_HostType), name, version, 0u, 0u, 0u, NULL, NULL, NULL,    \
+    NULL, NULL, 0u }
 
 /**
  * @brief Checks a header and reads it as this version sees it.
@@ -199,7 +219,9 @@ struct GRCORE_HostType {
  *   rules in the file notes, a name that is not 1 to
  *   ::GRCORE_HOST_TYPE_NAME_MAX identifier characters or starts with a
  *   digit, a slot or byte count past its maximum, a flag this version does
- *   not know, or one of `encode` and `decode` without the other.
+ *   not know, one of `encode` and `decode` without the other, or a
+ *   `weak_slots` list that is NULL with a count, not strictly increasing, or
+ *   names an index at or past `slot_count`.
  */
 GRCORE_API GRCORE_Result grcore_host_type_check(
     const GRCORE_HostType * type, GRCORE_HostType * out_view);
@@ -218,7 +240,8 @@ GRCORE_API const void * grcore_host_type_table(const GRCORE_HostType * type);
  *
  * It covers the declared metadata only: the name, the version, the slot and
  * byte counts, the set of operation identifiers the engine says the type
- * implements, `thread_safe` and the copy semantics. It never covers an
+ * implements, `thread_safe`, the copy semantics and which slots are weak (a
+ * type with none hashes as it did before weak slots existed). It never covers an
  * address: not `user`, the finalizer, the hooks or a function of the table.
  * It is the same on every target, so a snapshot taken on one may be checked
  * on another, and the order of `op_ids` does not change it.
@@ -235,6 +258,26 @@ GRCORE_API const void * grcore_host_type_table(const GRCORE_HostType * type);
  */
 GRCORE_API GRCORE_Result grcore_host_type_hash(const GRCORE_HostType * type,
     const uint32_t * op_ids, size_t op_count, uint64_t * out_hash);
+
+/**
+ * @brief Where an instance keeps a slot: the strong slots first, in index
+ *   order, then the weak slots, in index order.
+ *
+ * With `S = slot_count - weak_slot_count` strong slots, a strong slot's place
+ * is below `S` and a weak slot's is `S` or more, so the weak slots are the one
+ * run of places `S` to `slot_count - 1`. A type with no weak slots places
+ * every slot at its index. It costs a search of `weak_slots`; an engine
+ * computes the places once, when it accepts the type.
+ *
+ * @param type The header.
+ * @param index A slot index, below `slot_count`.
+ * @param out_place Receives the place. Written only on success.
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for a header
+ *   ::grcore_host_type_check refuses, an index at or past `slot_count`, or a
+ *   NULL `out_place`.
+ */
+GRCORE_API GRCORE_Result grcore_host_type_slot_place(
+    const GRCORE_HostType * type, uint32_t index, uint32_t * out_place);
 
 #ifdef __cplusplus
 }

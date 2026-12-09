@@ -427,6 +427,7 @@
 #define grcore_host_type_check GHOTIIO_RUNTIME_CORE(grcore_host_type_check)
 #define grcore_host_type_table GHOTIIO_RUNTIME_CORE(grcore_host_type_table)
 #define grcore_host_type_hash GHOTIIO_RUNTIME_CORE(grcore_host_type_hash)
+#define grcore_host_type_slot_place GHOTIIO_RUNTIME_CORE(grcore_host_type_slot_place)
 #define grcore_group_seed_random GHOTIIO_RUNTIME_CORE(grcore_group_seed_random)
 #define grcore_group_master_seed GHOTIIO_RUNTIME_CORE(grcore_group_master_seed)
 #define grcore_context_seed GHOTIIO_RUNTIME_CORE(grcore_context_seed)
