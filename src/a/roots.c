@@ -250,6 +250,7 @@ static void guest_enumerate(
     visit_engine_compiled(context, stack, &cf, visitor);
     have = next_compiled(&walk, &cf);
   }
+  grcore_call_request_roots(context, stack, visitor);
   (void)grcore_context_set_root_codec(context, found);
   if (visitor->range == NULL) {
     return;

@@ -30,6 +30,7 @@
 #define GHOTI_IO_GRCORE_SRC_A_GUEST_INTERNAL_H
 
 #include <ghoti.io/runtime-core/a/continuation.h>
+#include <ghoti.io/runtime-core/a/call_request.h>
 #include <ghoti.io/runtime-core/macros.h>
 
 #include <ghoti.io/runtime-core/a/activation.h>
@@ -108,6 +109,15 @@ typedef struct GRCORE_FrameHeader {
 void grcore_stack_enter_callback(GRCORE_Stack * stack, GRCORE_FrameRef frame,
     uint32_t step, uint32_t continuation);
 
+/** @brief Forgets the call request (a/call_request.h); its words stay
+ *  allocated for the next. */
+void grcore_call_request_clear(GRCORE_Stack * stack);
+
+/** @brief Reports a pending call request's words as roots, each in its own
+ *  engine's codec; the caller restores the codec it found. */
+void grcore_call_request_roots(GRCORE_Context * context, GRCORE_Stack * stack,
+    const GRCORE_RootVisitor * visitor);
+
 bool grcore_frame_slot_is_value(const GRCORE_FrameHeader * h,
     const GRCORE_AbstractFrame * frame, size_t index);
 
@@ -180,6 +190,20 @@ struct GRCORE_Stack {
    * decides when retired code may be released. */
   GRCORE_CodeRegistry * registry;
   size_t jit_live;
+  /* The call request a callback made, until its engine takes or drops it
+   * (a/call_request.h). `words` holds the arguments, then the saved values. */
+  struct {
+    bool pending;
+    GRCORE_EngineId caller_engine; ///< The top frame's engine at the request.
+    GRCORE_EngineId callee_engine;
+    uint64_t callee;
+    uint64_t callback;
+    uint64_t continuation;
+    size_t arg_count;
+    size_t saved_count;
+    uint64_t * words;
+    size_t capacity;               ///< Words `words` holds.
+  } request;
 };
 
 /* ---- Reading a descriptor ------------------------------------------------

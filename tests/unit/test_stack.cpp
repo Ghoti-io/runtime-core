@@ -1073,7 +1073,10 @@ TEST(StackSnapshot, AMemoryBudgetTooSmallForTheBufferIsALimit) {
   }
   Snap snap;
   ASSERT_EQ(grcore_context_snapshot(src.ctx, nullptr, &snap.s), GRCORE_OK);
-  StackWorld dst(GRCORE_UNLIMITED, 256, 0);
+  // Enough for the engines' registration (the stack's own state), far too
+  // little for twenty frames' buffer (about 2.7 KB).
+  StackWorld dst(GRCORE_UNLIMITED, 512, 0);
+  ASSERT_NE(dst.alpha, 0u);
   EXPECT_EQ(grcore_context_restore(dst.ctx, snap.s, nullptr), GRCORE_ERR_LIMIT);
   EXPECT_EQ(grcore_stack_frame_count(dst.stack), 0u);
   EXPECT_EQ(grcore_context_depth(dst.ctx, GRCORE_DEPTH_GUEST), 0u);

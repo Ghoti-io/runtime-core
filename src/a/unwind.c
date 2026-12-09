@@ -117,6 +117,8 @@ GRCORE_Result grcore_unwind_all(GRCORE_Stack * stack, size_t * out_popped) {
     return r;
   }
   drop_boundaries(stack, 0, 0);
+  /* A request the unwound callback made is dropped with it. */
+  grcore_call_request_clear(stack);
   /* A fuel scope opened straight through B belongs to no record of A's, and
    * is still part of the run that is over. */
   GRCORE_Context * context = stack->context;

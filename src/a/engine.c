@@ -49,6 +49,7 @@ static void guest_destroy(GRCORE_Context * context, void * value) {
   a->free_fn(a->ctx, (void *)stack->engines);
   a->free_fn(a->ctx, stack->activations);
   a->free_fn(a->ctx, stack->scopes);
+  a->free_fn(a->ctx, stack->request.words);
   a->free_fn(a->ctx, stack);
 }
 

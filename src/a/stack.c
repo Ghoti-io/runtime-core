@@ -570,8 +570,10 @@ GRCORE_Result grcore_guest_snapshot(
   (void)context;
   const GRCORE_Stack * stack = value;
   /* AD-20: an activation record is a C segment or a host frame somewhere above
-   * the guest frames, and a budget scope is a boundary somebody is inside. */
-  if (stack->activation_count != 0 || stack->scope_count != 0) {
+   * the guest frames, and a budget scope is a boundary somebody is inside. A
+   * call request lives only until its engine's take, never across a poll. */
+  if (stack->activation_count != 0 || stack->scope_count != 0 ||
+      stack->request.pending) {
     return GRCORE_ERR_INVALID;
   }
   GRCORE_Result r = grcore_snapshot_writer_u64(writer, GRCORE_GUEST_BLOB_MAGIC);
@@ -739,7 +741,7 @@ GRCORE_Result grcore_guest_restore(GRCORE_Context * context, void * value,
   /* A fresh stack: no frame, no activation record, no scope. Anything else is
    * a context somebody has already started on. */
   if (stack->frame_count != 0 || stack->activation_count != 0 ||
-      stack->scope_count != 0 || stack->top != 0) {
+      stack->scope_count != 0 || stack->top != 0 || stack->request.pending) {
     return GRCORE_ERR_INVALID;
   }
   if (mode == GRCORE_RESTORE_CHECK) {

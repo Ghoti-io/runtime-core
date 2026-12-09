@@ -53,6 +53,7 @@
 #include <ghoti.io/runtime-core/a/activation.h>
 #include <ghoti.io/runtime-core/a/boundary.h>
 #include <ghoti.io/runtime-core/a/continuation.h>
+#include <ghoti.io/runtime-core/a/call_request.h>
 #include <ghoti.io/runtime-core/a/budget_scope.h>
 #include <ghoti.io/runtime-core/a/code.h>
 #include <ghoti.io/runtime-core/a/code_pages.h>

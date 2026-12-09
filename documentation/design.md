@@ -614,6 +614,22 @@ it continues. The stack snapshot's blob is `RGSTK004`, and a restore checks a
 record's version, status and count, and that its header's position is the
 one its slots name.
 
+**A callback asks for guest code through a request core holds (AD-23,
+AD-28).** A callback calls `grcore_call_request` (the callee as a value of the
+engine that runs it, which may be another engine of the context, its
+arguments, the callback id, the continuation index and the saved values) and
+returns its engine's `PENDING` status. The engine that called it takes the
+request with the callback's step (`grcore_call_request_take`): core pushes the
+continuation record and hands back the arguments, and the engine pushes the
+callee's frame. Because core holds the request, an interpreter and a compiled
+native-call site find it the same way, and one engine's callback can call
+another engine's function. A request lives only until the take or a drop (a
+callback that returned anything but `PENDING`): its words are roots in their
+own engines' encodings until then, a snapshot with one made is refused, and an
+unwind drops it. A request kept in the engine's own state was rejected: each
+engine would have a different one, and a compiled call site, which knows no
+engine's state, could not take it.
+
 Alternatives considered and rejected:
 
 - **Frame pointers instead of offsets.** A pointer into a buffer that grows is
