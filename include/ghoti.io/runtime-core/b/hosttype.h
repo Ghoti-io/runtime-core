@@ -127,15 +127,16 @@ typedef struct GRCORE_HostType GRCORE_HostType;
 /**
  * @brief Runs when an instance dies.
  *
- * Given the type and a *copy* of the instance's raw bytes, never the
- * instance: it runs after the collector has swept, with no engine API
- * available, so it cannot allocate, reach another guest object or run guest
- * code. It may release host memory the bytes name. `type->user` is the
- * type's `user`.
+ * Given the type and the instance's raw bytes, detached from it, never the
+ * instance: by the time it runs the instance has no type and no slot, so
+ * nothing of it is reachable through the bytes. It runs while the collector
+ * sweeps, with no engine API available, so it cannot allocate, reach another
+ * guest object or run guest code. It may release host memory the bytes name.
+ * `type->user` is the type's `user`.
  *
  * @param type The type.
- * @param bytes A copy of the raw bytes, `byte_count` long; writable, and
- *   gone when this returns.
+ * @param bytes The raw bytes, `byte_count` long; writable, and gone when this
+ *   returns.
  * @param byte_count The type's raw-byte count.
  */
 typedef void (*GRCORE_HostFinalizeFn)(
