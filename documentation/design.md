@@ -116,12 +116,38 @@ them; the group and each context own counting wrappers over that same base
 allocator and provider. Destroying a group needs quiescence: no context of it
 may be created or destroyed concurrently.
 
-**Options, not `_Limits`.** The four budgets (fuel, memory bytes, guest depth,
-native depth) are set through an opaque options object (AD-13). An unset
+**Options, not `_Limits`.** Every cap a context enforces is set through an
+opaque options object (AD-13), with a setter and a getter each. An unset
 budget is `GRCORE_UNLIMITED`, the largest `uint64_t`, so that no real budget
 can be mistaken for it. Creating a context deep-copies the options, so
-changing them afterwards cannot change a context that exists. Nothing is
-enforced yet; the story that enforces a budget also decides what it charges.
+changing them afterwards cannot change a context that exists.
+
+| Cap | Setter (`grcore_options_set_*`) | Default | Past it |
+|---|---|---|---|
+| Fuel | `fuel` | unlimited | exhausted once more is used than the budget |
+| Memory | `memory_bytes` | unlimited | an allocation that crosses it is served and posts the request |
+| Memory reserve | `memory_reserve` | 262144 bytes | an allocation past budget and reserve is refused, which a core call reports as `GRCORE_ERR_LIMIT` |
+| Guest call depth | `guest_depth` | unlimited | entering one more frame is `GRCORE_ERR_LIMIT` |
+| Native call depth | `native_depth` | unlimited | as guest depth |
+| Native stack | `native_stack_bytes` | unlimited | the stack limit is the stack pointer at `run` less the budget |
+| Persistent handles | `persistent_limit` | 4096, at most 1048576 | one more is `GRCORE_ERR_LIMIT` |
+
+Everything else a context grows (stack frames, fuel scopes, shared regions,
+attached type registries, slots) is charged to its memory meter, so the
+memory budget is its cap and growth past it is `GRCORE_ERR_LIMIT`. The
+cross-context handle limits (`grcore_handles_set_limits`) are not a context
+option: the table is the group's and shared by its contexts, so they are set
+on the group, as its region pages are.
+
+**Keyed options carry a service's own caps (AD-19).** A service (an engine,
+a debugger) keeps its configuration under its own key with
+`grcore_options_set_keyed`; the bytes are copied at create and read back with
+`grcore_context_options` and `grcore_options_get_keyed` when the service
+attaches. Core never interprets them (AD-1). This is where an engine's caps
+live, such as how many handles one callback scope holds, and the engine owns
+both the setter it publishes over its key and the test that its cap is
+enforced one past its value. A debugger's protocol caps are the input of a
+pure function and stay a `_Limits` struct in that library, as below.
 
 **Rejected: a `_Limits` struct.** A field added to a struct breaks every
 caller that built one. A `_Limits` struct is for parsers and validators,
