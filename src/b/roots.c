@@ -154,6 +154,8 @@ GRCORE_Result grcore_context_enumerate_roots(
     entry.source->enumerate(context, entry.value, visitor);
   }
   context->root_codec = NULL;
+  /* The persistent handles after the sources (RC-6, b/persistent.h). */
+  grcore_persistent_enumerate(context, visitor);
   return GRCORE_OK;
 }
 

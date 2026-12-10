@@ -213,7 +213,29 @@ struct GRCORE_Context {
   GRCORE_UnwindReason unwind_reason;
   /** The index-masking policy (RC-20), from the options; fixed for life. */
   bool index_masking;
+  /** The persistent-handle table (RC-6, persistent.c). Entries are never
+   *  moved but by growth; `persistent_free` heads a list of FREE slots
+   *  threaded through their `word`, or is UINT32_MAX. */
+  struct GRCORE_PersistentEntry * persistent;
+  uint32_t persistent_capacity;
+  uint32_t persistent_used;       ///< Slots ever handed out (the high-water index).
+  uint32_t persistent_live;       ///< LIVE entries: what the limit counts.
+  uint32_t persistent_revoked;    ///< REVOKED tombstones not yet released.
+  uint32_t persistent_free;
+  uint32_t persistent_limit;
+  uint64_t persistent_generation; ///< The last generation issued.
+  uint32_t * persistent_young;    ///< Indices created or set since the last age.
+  uint32_t persistent_young_count;
+  uint32_t persistent_young_capacity;
 };
+
+/** Frees the persistent-handle table (persistent.c); at context destroy. */
+void grcore_persistent_free(GRCORE_Context * context);
+
+/** Visits every live persistent entry as a precise root (persistent.c);
+ *  called by grcore_context_enumerate_roots after the root sources. */
+void grcore_persistent_enumerate(
+    GRCORE_Context * context, const GRCORE_RootVisitor * visitor);
 
 /**
  * @brief An identifier of the calling thread, never zero and never reused.

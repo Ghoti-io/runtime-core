@@ -364,6 +364,22 @@ thread, so the context could not migrate, and a stack that outlives its
 frames is a per-context native stack segment, which is kept possible behind
 A's guest-stack abstraction for a later, deliberate step.
 
+**Persistent handles (RC-6).** Host code keeps a value of a context's own
+heap past a callback through the context's persistent-handle table
+(`b/persistent.h`), one table per context, never through an engine's private
+one. A live entry is a precise root, enumerated after the root sources, in
+the codec its creator named, because one context may run engines with
+different value words. Tokens carry a generation from a counter that only
+goes up, so a released token stays stale after its slot is reused. The host
+may revoke entries. A revoked one keeps its slot as a tombstone until the
+holder releases it, so the holder can tell "revoked" from "released". The
+live count is limited by an option, and the table is on the context's memory
+meter. Entries created or set since the collector last aged the table are
+kept on a young list, so a minor collection need not visit the whole table.
+A snapshot is refused while an entry is live, and so is a restore into a
+context that holds one: a host's handle names a value of the heap a restore
+replaces.
+
 **Index masking (AD-24 as amended).** A bounds-checked access to
 guest-indexed storage replaces its index, after the check passed, by one
 computed without a branch: the index when it is in range, 0 when it is not.

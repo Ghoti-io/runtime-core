@@ -172,7 +172,8 @@ GRCORE_API bool grcore_restore_env_valid(const GRCORE_RestoreEnv * env);
  * @param out_snapshot Receives the snapshot with a count of one. Written only
  *   on success.
  * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for a NULL argument, a non-owner,
- *   a context in any other state, a key that refuses (see the keys' hooks), a
+ *   a context in any other state, a context holding a live persistent handle
+ *   (b/persistent.h), a key that refuses (see the keys' hooks), a
  *   key whose hooks are incomplete or whose name is NULL or duplicated; and
  *   ::GRCORE_ERR_LIMIT when the blobs exceed ::GRCORE_SNAPSHOT_MAX_BYTES;
  *   ::GRCORE_ERR_OOM for an allocation failure. A refusal changes nothing and
@@ -193,7 +194,8 @@ GRCORE_API GRCORE_Result grcore_context_snapshot(GRCORE_Context * context,
  *   environment (`size`), a non-owner,
  *   a destination in the wrong state, a key set that differs from the
  *   snapshot's (a blob with no key, or a key with hooks and no blob), a paused
- *   snapshot with no `entry`, or a destination a key's CHECK refuses;
+ *   snapshot with no `entry`, a destination holding a live persistent handle
+ *   (b/persistent.h), or a destination a key's CHECK refuses;
  *   ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_OOM when the destination's budget or
  *   allocator ran out in an APPLY. On any failure the destination is as it
  *   was before the call.

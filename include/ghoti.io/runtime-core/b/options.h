@@ -197,6 +197,35 @@ GRCORE_API GRCORE_Result grcore_options_set_index_masking(
 GRCORE_API bool grcore_options_get_index_masking(
     const GRCORE_Options * options);
 
+/** @brief The persistent-handle limit when none is set (b/persistent.h). */
+#define GRCORE_PERSISTENT_LIMIT_DEFAULT 4096u
+
+/** @brief The largest persistent-handle limit accepted. */
+#define GRCORE_PERSISTENT_LIMIT_MAX 1048576u
+
+/**
+ * @brief Sets the most persistent handles a context holds at once
+ *   (b/persistent.h). Copied into the context at its creation.
+ *
+ * @param options The options.
+ * @param limit The limit; 0 for ::GRCORE_PERSISTENT_LIMIT_DEFAULT.
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for NULL options;
+ *   ::GRCORE_ERR_LIMIT past ::GRCORE_PERSISTENT_LIMIT_MAX, which changes
+ *   nothing.
+ */
+GRCORE_API GRCORE_Result grcore_options_set_persistent_limit(
+    GRCORE_Options * options, uint32_t limit);
+
+/**
+ * @brief The persistent-handle limit.
+ *
+ * @param options The options.
+ * @return The limit; ::GRCORE_PERSISTENT_LIMIT_DEFAULT if unset or `options`
+ *   is NULL.
+ */
+GRCORE_API uint32_t grcore_options_get_persistent_limit(
+    const GRCORE_Options * options);
+
 /**
  * @brief The memory reserve in bytes.
  *

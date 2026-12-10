@@ -48,6 +48,7 @@ struct GRCORE_Options {
   uint64_t native_depth;
   uint64_t native_stack_bytes;
   bool index_masking;
+  uint32_t persistent_limit;
   Entry * entries;
   size_t count;
 };
@@ -72,6 +73,7 @@ GRCORE_Result grcore_options_create(
   o->native_depth = GRCORE_UNLIMITED;
   o->native_stack_bytes = GRCORE_UNLIMITED;
   o->index_masking = true;
+  o->persistent_limit = GRCORE_PERSISTENT_LIMIT_DEFAULT;
   o->entries = NULL;
   o->count = 0;
   *out_options = o;
@@ -135,6 +137,24 @@ GRCORE_Result grcore_options_set_index_masking(
 
 bool grcore_options_get_index_masking(const GRCORE_Options * options) {
   return options == NULL || options->index_masking;
+}
+
+GRCORE_Result grcore_options_set_persistent_limit(
+    GRCORE_Options * options, uint32_t limit) {
+  if (options == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  if (limit > GRCORE_PERSISTENT_LIMIT_MAX) {
+    return GRCORE_ERR_LIMIT;
+  }
+  options->persistent_limit =
+      limit == 0 ? GRCORE_PERSISTENT_LIMIT_DEFAULT : limit;
+  return GRCORE_OK;
+}
+
+uint32_t grcore_options_get_persistent_limit(const GRCORE_Options * options) {
+  return options == NULL ? GRCORE_PERSISTENT_LIMIT_DEFAULT
+                         : options->persistent_limit;
 }
 
 static Entry * find(const GRCORE_Options * options, const GRCORE_Key * key) {
@@ -218,6 +238,7 @@ GRCORE_Result grcore_options_clone(const GRCORE_Options * source,
     o->native_depth = source->native_depth;
     o->native_stack_bytes = source->native_stack_bytes;
     o->index_masking = source->index_masking;
+    o->persistent_limit = source->persistent_limit;
     for (size_t i = 0; i < source->count; i++) {
       r = grcore_options_set_keyed(
           o, source->entries[i].key, source->entries[i].bytes,

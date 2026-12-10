@@ -288,7 +288,10 @@ GRCORE_Result grcore_context_snapshot(GRCORE_Context * context,
       !grcore_context_owned_by_caller(context) || context->tearing_down ||
       (context->config != GRCORE_CONFIG_PAUSED &&
           context->config != GRCORE_CONFIG_PARKED_OUTSIDE) ||
-      context->fuel_scope_count != 0 || context->nested != 0) {
+      context->fuel_scope_count != 0 || context->nested != 0 ||
+      context->persistent_live != 0) {
+    /* A live persistent handle (RC-6) names a value of the heap a restore
+     * would replace, so it refuses the snapshot as it refuses a restore. */
     return GRCORE_ERR_INVALID;
   }
   /* Everything that can be refused for the keys' shape is refused before
@@ -431,7 +434,9 @@ GRCORE_Result grcore_context_restore(GRCORE_Context * context,
       (snapshot->paused && env_entry(env) == NULL) ||
       /* A restore replaces the heap, and the values the group's handle table
        * roots for this context would name nothing in the new one. */
-      grcore_handles_owned_count(&context->group->handles, context) != 0) {
+      grcore_handles_owned_count(&context->group->handles, context) != 0 ||
+      /* And for the same reason what its own persistent table holds (RC-6). */
+      context->persistent_live != 0) {
     return GRCORE_ERR_INVALID;
   }
   /* The key set must be the snapshot's, exactly: a blob with no key on this

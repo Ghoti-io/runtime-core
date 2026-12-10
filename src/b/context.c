@@ -153,6 +153,8 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
   c->fuel_limit = grcore_options_get_fuel(c->options);
   c->depth_limit[GRCORE_DEPTH_GUEST] = grcore_options_get_guest_depth(c->options);
   c->index_masking = grcore_options_get_index_masking(c->options);
+  c->persistent_limit = grcore_options_get_persistent_limit(c->options);
+  c->persistent_free = UINT32_MAX;
   c->depth_limit[GRCORE_DEPTH_NATIVE] =
       grcore_options_get_native_depth(c->options);
   c->unwind_result = GRCORE_OK;
@@ -201,6 +203,7 @@ GRCORE_Result grcore_context_destroy(GRCORE_Context * context) {
       context->counting.allocator.ctx, context->fuel_scopes);
   context->counting.allocator.free_fn(
       context->counting.allocator.ctx, context->roots);
+  grcore_persistent_free(context);
   a->free_fn(a->ctx, context->registrations);
   a->free_fn(a->ctx, context->kind_keys);
   a->free_fn(a->ctx, context->poll_overflow);
