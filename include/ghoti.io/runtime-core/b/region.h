@@ -273,10 +273,15 @@ GRCORE_API uint64_t grcore_group_region_bytes(const GRCORE_Group * group);
  * @brief Makes a context a member of a region, with a reference of its own.
  *   Attaching one already attached does nothing more. Owner thread.
  *
+ * A deterministic context (::grcore_options_set_deterministic) holds a region
+ * alone: it cannot attach one another context holds, and no other context can
+ * attach one it holds, until it detaches it or is destroyed (RC-15).
+ *
  * @param context The context.
  * @param region A region of the context's group.
- * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for NULL, another group's region
- *   or a thread that does not own the context; ::GRCORE_ERR_OOM when the
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for NULL, another group's region,
+ *   a thread that does not own the context, or a region a deterministic
+ *   context would share; ::GRCORE_ERR_OOM or ::GRCORE_ERR_LIMIT when the
  *   context's list cannot grow.
  */
 GRCORE_API GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,

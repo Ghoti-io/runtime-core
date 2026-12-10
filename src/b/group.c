@@ -62,6 +62,7 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   g->region_next_id = 0;
   g->region_bytes = 0;
   g->in_flight = 0;
+  g->seed_supplied = false;
   for (size_t i = 0; i < GRCORE_GROUP_HOLD_KIND_COUNT; i++) {
     g->holds[i] = 0;
   }

@@ -264,6 +264,16 @@ GRCORE_API const GRCORE_PageProvider * grcore_context_page_provider(
     const GRCORE_Context * context);
 
 /**
+ * @brief Whether the context is deterministic
+ *   (::grcore_options_set_deterministic). Fixed when it is created; any
+ *   thread may read it.
+ *
+ * @param context The context.
+ * @return Whether it is; false for NULL.
+ */
+GRCORE_API bool grcore_context_deterministic(const GRCORE_Context * context);
+
+/**
  * @brief The context's private copy of its options.
  *
  * @param context The context.

@@ -2451,6 +2451,31 @@ the engine runs it. Whether core marks it with an activation kind of its own,
 so the walk knows without asking, is decided with the debugger's
 implementation of these interfaces.
 
+## B, part 11: deterministic contexts (RC-15)
+
+A context made with `grcore_options_set_deterministic` behaves as a function
+of its program, its fuel and the host's recorded inputs (AD-25). Core's share
+is small, because the clocks, the zone and the engine's own effects are not
+core's.
+
+- **A host-supplied seed.** Creation is refused unless the group's master
+  seed came from `grcore_group_seed`; a seed drawn from the system differs per
+  run. `grcore_group_seed_supplied` says which.
+- **No shared memory.** A deterministic context holds a region alone: it
+  cannot attach one another context holds, and no other context can attach
+  one it holds, until it lets go. Another thread's writes land at times no
+  fuel count names.
+- **No order from an address.** Nothing a guest can observe is ordered by
+  an address in core: slots, engines, regions and attached registries are
+  kept in registration order. The compiled-code registry is ordered by
+  address and is never visible to a guest.
+- **The rest is the services'.** `grcore_context_deterministic` tells them.
+  The heap then collects and decides weak references at allocation
+  thresholds only (runtime-heap's design). An engine requires its clock and
+  zone hooks at creation, refuses shared-memory features and host-type
+  operations that are not pure, and orders its finalization jobs by
+  registration. Core has no clock to virtualize.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

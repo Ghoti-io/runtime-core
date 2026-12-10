@@ -264,6 +264,39 @@ GRCORE_API uint64_t grcore_options_get_native_stack_bytes(
     const GRCORE_Options * options);
 
 /**
+ * @brief Makes a context deterministic (AD-25, RC-15).
+ *
+ * A deterministic context's observable behaviour is a function of its
+ * program, its fuel and the host's recorded inputs. Core then:
+ *  - refuses to create it unless the group's master seed was supplied by the
+ *    host (::grcore_group_seed; ::grcore_group_seed_supplied), since a seed
+ *    drawn from the system differs per run;
+ *  - refuses to attach a region another context holds, and lets no other
+ *    context attach one it holds (b/region.h), since shared memory is written
+ *    by another thread at times no fuel count names;
+ *  - is the only kind of context that can be recorded or replayed.
+ *
+ * Services read it (::grcore_context_deterministic) and add their own rules:
+ * the heap collects and decides weak references at allocation thresholds only,
+ * and an engine requires its clock and zone hooks and refuses shared memory
+ * and impure host types. Core has no clock of its own to virtualize.
+ *
+ * @param options The options.
+ * @param deterministic Whether the context is deterministic.
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID for NULL options.
+ */
+GRCORE_API GRCORE_Result grcore_options_set_deterministic(
+    GRCORE_Options * options, bool deterministic);
+
+/**
+ * @brief Whether the options make a context deterministic.
+ *
+ * @param options The options.
+ * @return The setting; false if unset or `options` is NULL.
+ */
+GRCORE_API bool grcore_options_get_deterministic(const GRCORE_Options * options);
+
+/**
  * @brief Stores a copy of `size` bytes under `key`, for a service to read
  *   back when it attaches.
  *

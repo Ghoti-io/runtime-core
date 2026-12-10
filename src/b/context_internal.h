@@ -229,6 +229,7 @@ struct GRCORE_Context {
   uint32_t persistent_revoked;    ///< REVOKED tombstones not yet released.
   uint32_t persistent_free;
   uint32_t persistent_limit;
+  bool deterministic; ///< From the options; fixed for the context's life (RC-15).
   /** The shared regions this context has attached (RC-10, region.c); each
    *  holds one reference. Owner thread only. */
   struct GRCORE_Region ** regions;

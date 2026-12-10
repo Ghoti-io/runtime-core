@@ -49,6 +49,7 @@ struct GRCORE_Options {
   uint64_t native_stack_bytes;
   bool index_masking;
   uint32_t persistent_limit;
+  bool deterministic;
   Entry * entries;
   size_t count;
 };
@@ -74,6 +75,7 @@ GRCORE_Result grcore_options_create(
   o->native_stack_bytes = GRCORE_UNLIMITED;
   o->index_masking = true;
   o->persistent_limit = GRCORE_PERSISTENT_LIMIT_DEFAULT;
+  o->deterministic = false;
   o->entries = NULL;
   o->count = 0;
   *out_options = o;
@@ -239,6 +241,7 @@ GRCORE_Result grcore_options_clone(const GRCORE_Options * source,
     o->native_stack_bytes = source->native_stack_bytes;
     o->index_masking = source->index_masking;
     o->persistent_limit = source->persistent_limit;
+    o->deterministic = source->deterministic;
     for (size_t i = 0; i < source->count; i++) {
       r = grcore_options_set_keyed(
           o, source->entries[i].key, source->entries[i].bytes,
@@ -251,4 +254,17 @@ GRCORE_Result grcore_options_clone(const GRCORE_Options * source,
   }
   *out_options = o;
   return GRCORE_OK;
+}
+
+GRCORE_Result grcore_options_set_deterministic(
+    GRCORE_Options * options, bool deterministic) {
+  if (options == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  options->deterministic = deterministic;
+  return GRCORE_OK;
+}
+
+bool grcore_options_get_deterministic(const GRCORE_Options * options) {
+  return options != NULL && options->deterministic;
 }

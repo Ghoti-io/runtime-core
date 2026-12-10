@@ -77,6 +77,16 @@ GRCORE_API GRCORE_Result grcore_group_seed(GRCORE_Group * group, uint64_t master
 GRCORE_API GRCORE_Result grcore_group_seed_random(GRCORE_Group * group);
 
 /**
+ * @brief Whether the group's master seed was supplied by the host
+ *   (::grcore_group_seed) rather than drawn from the system, which a
+ *   deterministic context requires (RC-15).
+ *
+ * @param group The group.
+ * @return Whether it was; false for NULL, and after ::grcore_group_seed_random.
+ */
+GRCORE_API bool grcore_group_seed_supplied(const GRCORE_Group * group);
+
+/**
  * @brief The group's master seed.
  *
  * @param group The group.

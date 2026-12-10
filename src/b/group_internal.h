@@ -49,6 +49,7 @@ struct GRCORE_Group {
   size_t ports;    ///< Likewise.
   GRCORE_HandleTable handles; ///< The cross-heap handle table (b/handles.h).
   uint64_t master_seed;       ///< The seed sequence's master (b/seeds.h).
+  bool seed_supplied;         ///< Whether the host supplied it (RC-15).
   uint64_t seed_counter;      ///< Draws taken; touched only through `__atomic`.
   /** Bytes charged with grcore_group_charge() and not released; touched only
    * through `__atomic`. */

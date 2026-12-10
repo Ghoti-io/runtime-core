@@ -122,6 +122,7 @@ GRCORE_Result grcore_group_seed(GRCORE_Group * group, uint64_t master) {
     return GRCORE_ERR_INVALID;
   }
   group->master_seed = master;
+  group->seed_supplied = true;
   return GRCORE_OK;
 }
 
@@ -135,7 +136,12 @@ GRCORE_Result grcore_group_seed_random(GRCORE_Group * group) {
     return GRCORE_ERR_IO;
   }
   group->master_seed = master;
+  group->seed_supplied = false;
   return GRCORE_OK;
+}
+
+bool grcore_group_seed_supplied(const GRCORE_Group * group) {
+  return group != NULL && group->seed_supplied;
 }
 
 uint64_t grcore_group_master_seed(const GRCORE_Group * group) {

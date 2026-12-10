@@ -123,7 +123,8 @@ static void scratch_install(
 
 GRCORE_Result grcore_context_create(GRCORE_Group * group,
     const GRCORE_Options * options, GRCORE_Context ** out_context) {
-  if (group == NULL || out_context == NULL) {
+  if (group == NULL || out_context == NULL ||
+      (grcore_options_get_deterministic(options) && !group->seed_supplied)) {
     return GRCORE_ERR_INVALID;
   }
   const GRCORE_Allocator * a = group->allocator;
@@ -154,6 +155,7 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
   c->depth_limit[GRCORE_DEPTH_GUEST] = grcore_options_get_guest_depth(c->options);
   c->index_masking = grcore_options_get_index_masking(c->options);
   c->persistent_limit = grcore_options_get_persistent_limit(c->options);
+  c->deterministic = grcore_options_get_deterministic(c->options);
   c->persistent_free = UINT32_MAX;
   c->regions = NULL;
   c->nregions = 0;
@@ -449,4 +451,8 @@ uint64_t grcore_context_memory_blocks(const GRCORE_Context * context) {
 
 bool grcore_context_index_masking(const GRCORE_Context * context) {
   return context == NULL || context->index_masking;
+}
+
+bool grcore_context_deterministic(const GRCORE_Context * context) {
+  return context != NULL && context->deterministic;
 }

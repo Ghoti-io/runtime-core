@@ -48,6 +48,10 @@ struct GRCORE_Region {
   size_t committed;  ///< Bytes usable and charged (whole pages); under `mutex`.
   size_t length;     ///< Published with release ordering; read with acquire.
   size_t refs;       ///< Touched only through `__atomic` builtins.
+  /** How many contexts have it attached, and whether one of them is
+   *  deterministic, which then holds it alone (RC-15); under `mutex`. */
+  size_t attached;
+  bool exclusive;
   uint64_t id;
   /** The group's region pages when it was made, which reserved it and
    *  commit it as it grows; NULL when the group's provider mapped it whole. */
@@ -147,6 +151,8 @@ static GRCORE_Result make(GRCORE_Group * group, size_t length, size_t max_length
   r->max_length = max_length;
   r->length = length;
   r->refs = 1;
+  r->attached = 0;
+  r->exclusive = false;
   *out = r;
   return GRCORE_OK;
 }
@@ -350,6 +356,22 @@ static bool context_ok(const GRCORE_Context * context) {
   return context != NULL && grcore_context_owned_by_caller(context);
 }
 
+/* Whether `context` may not attach `region` now: a deterministic context
+ * holds a region alone, so it is refused one another context holds, and every
+ * context is refused one a deterministic context holds (RC-15). Called with
+ * the region's mutex held. */
+static bool held_elsewhere(const GRCORE_Region * region, const GRCORE_Context * context) {
+  return region->exclusive || (context->deterministic && region->attached != 0);
+}
+
+/* A context lets go of a region it had attached. */
+static void unattach(GRCORE_Region * region) {
+  GCU_MUTEX_LOCK(region->mutex);
+  region->attached--;
+  region->exclusive = false;
+  GCU_MUTEX_UNLOCK(region->mutex);
+}
+
 GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
     GRCORE_Region * region) {
   if (!context_ok(context) || region == NULL || region->group != context->group) {
@@ -359,6 +381,16 @@ GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
     if (context->regions[i] == region) {
       return GRCORE_OK;
     }
+  }
+  /* A deterministic context holds a region alone: shared memory is written
+   * by another thread at times no fuel count names (RC-15). Checked first and
+   * claimed last, under the region's mutex, so a refused attach claims
+   * nothing. */
+  GCU_MUTEX_LOCK(region->mutex);
+  bool shared = held_elsewhere(region, context);
+  GCU_MUTEX_UNLOCK(region->mutex);
+  if (shared) {
+    return GRCORE_ERR_INVALID;
   }
   if (context->nregions == context->regions_cap) {
     size_t cap = context->regions_cap == 0 ? 4u : context->regions_cap * 2u;
@@ -377,6 +409,16 @@ GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
     context->regions = grown;
     context->regions_cap = cap;
   }
+  GCU_MUTEX_LOCK(region->mutex);
+  shared = held_elsewhere(region, context);
+  if (!shared) {
+    region->attached++;
+    region->exclusive = context->deterministic;
+  }
+  GCU_MUTEX_UNLOCK(region->mutex);
+  if (shared) {
+    return GRCORE_ERR_INVALID; // another context attached it meanwhile
+  }
   (void)grcore_region_retain(region);
   context->regions[context->nregions++] = region;
   return GRCORE_OK;
@@ -390,6 +432,7 @@ GRCORE_Result grcore_context_region_detach(GRCORE_Context * context,
   for (size_t i = 0; i < context->nregions; i++) {
     if (context->regions[i] == region) {
       context->regions[i] = context->regions[--context->nregions];
+      unattach(region);
       grcore_region_release(region);
       return GRCORE_OK;
     }
@@ -403,7 +446,9 @@ size_t grcore_context_region_count(const GRCORE_Context * context) {
 
 void grcore_context_regions_free(GRCORE_Context * context) {
   while (context->nregions != 0) {
-    grcore_region_release(context->regions[--context->nregions]);
+    GRCORE_Region * region = context->regions[--context->nregions];
+    unattach(region);
+    grcore_region_release(region);
   }
   const GRCORE_Allocator * a = &context->counting.allocator;
   a->free_fn(a->ctx, context->regions);
