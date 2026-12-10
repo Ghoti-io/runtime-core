@@ -35,6 +35,7 @@
 #include "guest_internal.h"
 #include "../b/context_internal.h"
 
+#include <ghoti.io/runtime-core/a/debug.h>
 #include <ghoti.io/runtime-core/b/budget.h>
 
 #include <inttypes.h>
@@ -102,6 +103,8 @@ GRCORE_Result grcore_engine_register(GRCORE_Context * context,
       (descriptor->decoder.mask != 0 && descriptor->decoder.shift >= 64) ||
       (grcore_engine_codec(descriptor) != NULL &&
           !grcore_value_codec_valid(grcore_engine_codec(descriptor))) ||
+      (GRCORE_ENGINE_DESCRIPTOR_HAS(descriptor, debug) && descriptor->debug != NULL &&
+          !grcore_debug_interface_valid(descriptor->debug)) ||
       !grcore_context_is_owner(context) ||
       grcore_context_state(context) == GRCORE_CONTEXT_RUNNING) {
     return GRCORE_ERR_INVALID;

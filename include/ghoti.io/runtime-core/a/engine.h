@@ -138,6 +138,9 @@ typedef struct GRCORE_Variable {
   uint64_t value;        ///< The value's bits.
 } GRCORE_Variable;
 
+/** @brief An engine's debugger interface. Defined in debug.h. */
+typedef struct GRCORE_DebugInterface GRCORE_DebugInterface;
+
 /** @brief A frame as every consumer reads it. Defined in frame.h. */
 typedef struct GRCORE_AbstractFrame GRCORE_AbstractFrame;
 
@@ -318,6 +321,13 @@ typedef struct GRCORE_EngineDescriptor {
    *  from `decoder`, which reads words found by a conservative scan and has no
    *  tag test. */
   const GRCORE_ValueCodec * codec;
+  /** The debugger's interfaces (debug.h): child values, sources, breakable
+   *  locations, evaluation and the rest. NULL, and absent in a descriptor
+   *  whose `size` ends before it, mean the engine offers none of them, and
+   *  every `grcore_debug_*` call on it is ::GRCORE_ERR_UNSUPPORTED. Registration
+   *  refuses one that ::grcore_debug_interface_valid does not accept. Must
+   *  outlive the descriptor's registrations. */
+  const GRCORE_DebugInterface * debug;
 } GRCORE_EngineDescriptor;
 
 /**
@@ -345,13 +355,13 @@ typedef struct GRCORE_EngineDescriptor {
  * @endcode
  */
 #define GRCORE_ENGINE_DESCRIPTOR_INIT(...) \
-  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL, NULL }
+  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL, NULL, NULL }
 
 /** @brief ::GRCORE_ENGINE_DESCRIPTOR_INIT with the engine's value codec first:
  *   `GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(&codec, name, ...)`, the remaining
  *   arguments being those of the other macro. */
 #define GRCORE_ENGINE_DESCRIPTOR_INIT_CODEC(value_codec, ...) \
-  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL, value_codec }
+  { sizeof(GRCORE_EngineDescriptor), __VA_ARGS__, NULL, {NULL,NULL,NULL}, NULL, NULL, NULL, value_codec, NULL }
 
 /**
  * @brief Whether a descriptor's `size` covers a member, so that reading it is

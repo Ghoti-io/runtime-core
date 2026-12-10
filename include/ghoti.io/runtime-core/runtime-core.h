@@ -56,6 +56,7 @@
 #include <ghoti.io/runtime-core/a/call_request.h>
 #include <ghoti.io/runtime-core/a/budget_scope.h>
 #include <ghoti.io/runtime-core/a/code.h>
+#include <ghoti.io/runtime-core/a/debug.h>
 #include <ghoti.io/runtime-core/a/code_pages.h>
 #include <ghoti.io/runtime-core/a/codemeta.h>
 #include <ghoti.io/runtime-core/a/collector.h>

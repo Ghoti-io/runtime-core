@@ -2422,6 +2422,35 @@ layout, which core does not know, so core keeps the address and requires the
 descriptor to stay alive and unchanged while the registry lives. The name is
 copied, because the identity hands it out.
 
+## A: the debugger's interfaces (RC-23)
+
+A debugger asks an engine more than a frame walk answers: a value's
+children, the breakable places in a source range, a source's text and
+version, the logical activation a frame belongs to across `await` and
+`yield`, how many frames the engine elided, whether a function is
+blackboxed, where a debugger evaluation's own frames begin; and it changes
+things: evaluates in a frame, sets a variable, restarts a frame, replaces a
+source, arms a break, watches a value's child. A debugger may not include
+the heap (AD-2), so it cannot find a child itself. These are therefore one
+optional interface the engine names from its descriptor (`a/debug.h`).
+
+The descriptor gains a single trailing member, `debug`, and the interface
+states its own size and grows at its end, so the debugger's later needs add
+members there without touching the descriptor again. Every member is
+optional. Core only dispatches: `grcore_debug_*` finds the member and calls
+it with the caller's arguments, answers `GRCORE_ERR_UNSUPPORTED` (a predicate
+false, a count zero) for one the engine does not offer, and
+`GRCORE_ERR_INVALID` while the guest state cannot be read, for an unknown
+engine, or for a frame of another context. Registration refuses an
+interface whose size is below its first member or off its alignment; a
+descriptor whose size ends before `debug` has no interface whatever lies
+past it.
+
+Where a debugger evaluation begins is reported by the engine for now, since
+the engine runs it. Whether core marks it with an activation kind of its own,
+so the walk knows without asking, is decided with the debugger's
+implementation of these interfaces.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

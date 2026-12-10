@@ -25,7 +25,7 @@ const GRCORE_EngineDescriptor instruction_engine={
   sizeof(GRCORE_EngineDescriptor),"instruction-test",nullptr,nullptr,nullptr,
   {nullptr,nullptr,nullptr},{0,0,0},nullptr,nullptr,nullptr,nullptr,nullptr,
   {nullptr,nullptr,nullptr},recognizes_test_instruction,nullptr,nullptr,
-  nullptr};
+  nullptr,nullptr};
 }
 
 TEST(Engine, RegisterAssignsIdsFromOneAndCreatesTheStack) {
