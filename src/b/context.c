@@ -30,6 +30,8 @@
 #include "group_internal.h"
 #include "options_internal.h"
 
+#include <ghoti.io/runtime-core/b/masking.h>
+
 #include <stdint.h>
 #include <string.h>
 
@@ -150,6 +152,7 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
       grcore_options_get_memory_reserve(c->options));
   c->fuel_limit = grcore_options_get_fuel(c->options);
   c->depth_limit[GRCORE_DEPTH_GUEST] = grcore_options_get_guest_depth(c->options);
+  c->index_masking = grcore_options_get_index_masking(c->options);
   c->depth_limit[GRCORE_DEPTH_NATIVE] =
       grcore_options_get_native_depth(c->options);
   c->unwind_result = GRCORE_OK;
@@ -428,4 +431,8 @@ uint64_t grcore_context_memory_peak(const GRCORE_Context * context) {
 
 uint64_t grcore_context_memory_blocks(const GRCORE_Context * context) {
   return context == NULL ? 0 : grcore_meter_blocks(&context->meter);
+}
+
+bool grcore_context_index_masking(const GRCORE_Context * context) {
+  return context == NULL || context->index_masking;
 }

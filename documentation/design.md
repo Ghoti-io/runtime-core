@@ -364,6 +364,24 @@ thread, so the context could not migrate, and a stack that outlives its
 frames is a per-context native stack segment, which is kept possible behind
 A's guest-stack abstraction for a later, deliberate step.
 
+**Index masking (AD-24 as amended).** A bounds-checked access to
+guest-indexed storage replaces its index, after the check passed, by one
+computed without a branch: the index when it is in range, 0 when it is not.
+A mispredicted check then reads the first element and nothing past it. The
+sequence is core's, once, as inline functions in `b/masking.h`, so every
+engine's C helpers use the same one and the compiled tier emits the same
+(RJ-3). On AArch64 the mask passes through a CSDB barrier, because the
+compiler may emit the arithmetic as a conditional select. The policy is an
+option, on by default, fixed into a context when it is created: compiled code
+built under one policy must not run under the other. A host that isolates
+contexts by process may switch it off. It is defense in depth; a context is
+not a side-channel boundary.
+
+**Rejected: a policy a live context can change.** Code compiled while it was
+on would keep masking after it was switched off, and code compiled while it
+was off would not mask after it was switched on, which is the case that
+matters.
+
 **The runtime poll (AD-21).** A native whose work the guest controls (a
 regex, a sort, a copy) calls `grcore_runtime_poll` every bounded amount of
 work. It charges that work as fuel, then polls. A native cannot return to the

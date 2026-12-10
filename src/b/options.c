@@ -47,6 +47,7 @@ struct GRCORE_Options {
   uint64_t guest_depth;
   uint64_t native_depth;
   uint64_t native_stack_bytes;
+  bool index_masking;
   Entry * entries;
   size_t count;
 };
@@ -70,6 +71,7 @@ GRCORE_Result grcore_options_create(
   o->guest_depth = GRCORE_UNLIMITED;
   o->native_depth = GRCORE_UNLIMITED;
   o->native_stack_bytes = GRCORE_UNLIMITED;
+  o->index_masking = true;
   o->entries = NULL;
   o->count = 0;
   *out_options = o;
@@ -121,6 +123,19 @@ uint64_t grcore_options_get_memory_reserve(const GRCORE_Options * options) {
 SETTER(guest_depth, guest_depth)
 SETTER(native_depth, native_depth)
 SETTER(native_stack_bytes, native_stack_bytes)
+
+GRCORE_Result grcore_options_set_index_masking(
+    GRCORE_Options * options, bool enabled) {
+  if (options == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  options->index_masking = enabled;
+  return GRCORE_OK;
+}
+
+bool grcore_options_get_index_masking(const GRCORE_Options * options) {
+  return options == NULL || options->index_masking;
+}
 
 static Entry * find(const GRCORE_Options * options, const GRCORE_Key * key) {
   for (size_t i = 0; i < options->count; i++) {
@@ -202,6 +217,7 @@ GRCORE_Result grcore_options_clone(const GRCORE_Options * source,
     o->guest_depth = source->guest_depth;
     o->native_depth = source->native_depth;
     o->native_stack_bytes = source->native_stack_bytes;
+    o->index_masking = source->index_masking;
     for (size_t i = 0; i < source->count; i++) {
       r = grcore_options_set_keyed(
           o, source->entries[i].key, source->entries[i].bytes,

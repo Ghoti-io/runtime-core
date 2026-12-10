@@ -42,6 +42,7 @@
 #include <ghoti.io/runtime-core/b/key.h>
 #include <ghoti.io/runtime-core/core.h>
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -171,6 +172,29 @@ GRCORE_API uint64_t grcore_options_get_fuel(const GRCORE_Options * options);
  * @return The budget; ::GRCORE_UNLIMITED if unset or `options` is NULL.
  */
 GRCORE_API uint64_t grcore_options_get_memory_bytes(
+    const GRCORE_Options * options);
+
+/**
+ * @brief Sets the index-masking policy of the contexts these options create
+ *   (AD-24 as amended, RC-20; b/masking.h).
+ *
+ * On by default. A host that isolates contexts by process may switch it off.
+ * A context keeps the value it was created with for its whole life.
+ *
+ * @param options The options.
+ * @param enabled Whether bounds-checked guest-indexed accesses mask.
+ * @return ::GRCORE_OK or ::GRCORE_ERR_INVALID for NULL options.
+ */
+GRCORE_API GRCORE_Result grcore_options_set_index_masking(
+    GRCORE_Options * options, bool enabled);
+
+/**
+ * @brief The index-masking policy.
+ *
+ * @param options The options.
+ * @return The policy; true if unset or `options` is NULL.
+ */
+GRCORE_API bool grcore_options_get_index_masking(
     const GRCORE_Options * options);
 
 /**

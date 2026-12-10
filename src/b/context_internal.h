@@ -211,6 +211,8 @@ struct GRCORE_Context {
   bool allocation_poll;
   /** Why the run unwound (RC-27); NONE from the start of each run or resume. */
   GRCORE_UnwindReason unwind_reason;
+  /** The index-masking policy (RC-20), from the options; fixed for life. */
+  bool index_masking;
 };
 
 /**
