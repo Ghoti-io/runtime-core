@@ -47,6 +47,8 @@
 
 #define WORD_BIT(kind) (UINT64_C(1) << (kind))
 #define OVERFLOW_SIGNAL WORD_BIT(63)
+/* The requests a follower receives from its leader: the two that stop a run. */
+#define FOLLOWED_BITS (WORD_BIT(GRCORE_REQUEST_TERMINATE) | WORD_BIT(GRCORE_REQUEST_TIME))
 
 struct GRCORE_Port {
   GRCORE_Group * group;
@@ -271,6 +273,7 @@ GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
   /* Release: what the poster wrote before posting is visible to a poll that
    * sees the bit. */
   __atomic_fetch_or(&context->request_word, bit, __ATOMIC_RELEASE);
+  grcore_context_mirror_to_followers(context, bit & FOLLOWED_BITS);
   pthread_cond_broadcast(&port->cond);
   pthread_mutex_unlock(&port->mutex);
   return GRCORE_OK;
@@ -367,7 +370,105 @@ GRCORE_Result grcore_context_terminate(GRCORE_Context * context) {
   }
   __atomic_fetch_or(&context->request_word, WORD_BIT(GRCORE_REQUEST_TERMINATE),
       __ATOMIC_RELEASE);
+  grcore_context_mirror_to_followers(context, WORD_BIT(GRCORE_REQUEST_TERMINATE));
   return GRCORE_OK;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Following                                                                 */
+/* ------------------------------------------------------------------------- */
+
+void grcore_context_mirror_to_followers(GRCORE_Context * context, uint64_t bits) {
+  if (bits == 0) {
+    return;
+  }
+  GRCORE_Group * g = context->group;
+  GCU_MUTEX_LOCK(g->follow_mutex);
+  for (size_t i = 0; i < context->follower_count; i++) {
+    __atomic_fetch_or(&context->followers[i]->request_word, bits, __ATOMIC_RELEASE);
+  }
+  GCU_MUTEX_UNLOCK(g->follow_mutex);
+}
+
+void grcore_context_follow_sync(GRCORE_Context * context) {
+  if (context->leader == NULL) {
+    /* Read without the lock: only this context's owner sets its leader, and
+     * that is the calling thread. */
+    return;
+  }
+  GRCORE_Group * g = context->group;
+  GCU_MUTEX_LOCK(g->follow_mutex);
+  if (context->leader != NULL) {
+    uint64_t bits = __atomic_load_n(&context->leader->request_word, __ATOMIC_ACQUIRE) &
+        FOLLOWED_BITS;
+    if (bits != 0) {
+      __atomic_fetch_or(&context->request_word, bits, __ATOMIC_RELEASE);
+    }
+  }
+  GCU_MUTEX_UNLOCK(g->follow_mutex);
+}
+
+/* Under the follow lock. */
+static void follower_remove(GRCORE_Context * leader, GRCORE_Context * follower) {
+  for (size_t i = 0; i < leader->follower_count; i++) {
+    if (leader->followers[i] == follower) {
+      leader->followers[i] = leader->followers[--leader->follower_count];
+      return;
+    }
+  }
+}
+
+GRCORE_Result grcore_context_follow(GRCORE_Context * follower, GRCORE_Context * leader) {
+  if (follower == NULL || !grcore_context_owned_by_caller(follower) ||
+      follower->tearing_down || follower == leader ||
+      (leader != NULL && (!grcore_context_owned_by_caller(leader) ||
+          leader->tearing_down || leader->group != follower->group))) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_Group * g = follower->group;
+  const GRCORE_Allocator * a = g->allocator;
+  GCU_MUTEX_LOCK(g->follow_mutex);
+  if (leader != NULL && follower->leader != leader &&
+      leader->follower_count == leader->follower_capacity) {
+    size_t capacity = leader->follower_capacity ? leader->follower_capacity * 2 : 2;
+    GRCORE_Context ** grown = a->realloc_fn(a->ctx, leader->followers,
+        capacity * sizeof *grown);
+    if (grown == NULL) {
+      GCU_MUTEX_UNLOCK(g->follow_mutex);
+      return GRCORE_ERR_OOM;
+    }
+    leader->followers = grown;
+    leader->follower_capacity = capacity;
+  }
+  if (follower->leader != leader) {
+    if (follower->leader != NULL) {
+      follower_remove(follower->leader, follower);
+    }
+    if (leader != NULL) {
+      leader->followers[leader->follower_count++] = follower;
+    }
+    follower->leader = leader;
+  }
+  GCU_MUTEX_UNLOCK(g->follow_mutex);
+  return GRCORE_OK;
+}
+
+void grcore_context_follow_detach(GRCORE_Context * context) {
+  GRCORE_Group * g = context->group;
+  GCU_MUTEX_LOCK(g->follow_mutex);
+  if (context->leader != NULL) {
+    follower_remove(context->leader, context);
+    context->leader = NULL;
+  }
+  for (size_t i = 0; i < context->follower_count; i++) {
+    context->followers[i]->leader = NULL;
+  }
+  GRCORE_Context ** followers = context->followers;
+  context->followers = NULL;
+  context->follower_count = 0;
+  context->follower_capacity = 0;
+  GCU_MUTEX_UNLOCK(g->follow_mutex);
+  g->allocator->free_fn(g->allocator->ctx, followers);
 }
 
 void grcore_context_clear_terminate(GRCORE_Context * context) {

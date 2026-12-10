@@ -561,6 +561,159 @@ TEST(Request, EveryAllocationFailureInKindsAndPortSetupIsOomAndLeaksNothing) {
   EXPECT_GE(failures, 5); // kind table growths, the port, the overflow set
 }
 
+/* ---- Following ---------------------------------------------------------- */
+
+namespace {
+/* A second context of `w`'s group. */
+GRCORE_Context * sibling(RunWorld & w) {
+  GRCORE_Context * c = nullptr;
+  EXPECT_EQ(grcore_context_create(w.group, nullptr, &c), GRCORE_OK);
+  return c;
+}
+GRCORE_Port * port_of(GRCORE_Context * c) {
+  GRCORE_Port * p = nullptr;
+  EXPECT_EQ(grcore_context_port(c, &p), GRCORE_OK);
+  return p;
+}
+} // namespace
+
+TEST(Follow, TerminateAndTimePostedToTheLeaderReachTheFollowerAndNothingElse) {
+  RunWorld w;
+  GRCORE_Context * f = sibling(w);
+  ASSERT_EQ(grcore_context_follow(f, w.ctx), GRCORE_OK);
+  GRCORE_RequestKind svc = define(w.ctx, &kSvc);
+  (void)define(f, &kSvc);
+  GRCORE_Port * p = port_of(w.ctx);
+  EXPECT_EQ(grcore_port_post(p, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+  EXPECT_EQ(grcore_port_post(p, svc), GRCORE_OK);
+  EXPECT_EQ(word_of(f), 0u) << "an interrupt and a service kind stay the leader's";
+  EXPECT_EQ(grcore_port_post(p, GRCORE_REQUEST_TIME), GRCORE_OK);
+  EXPECT_TRUE(grcore_context_request_pending(f, GRCORE_REQUEST_TIME));
+  EXPECT_FALSE(grcore_context_request_pending(f, GRCORE_REQUEST_TERMINATE));
+  EXPECT_EQ(grcore_port_post(p, GRCORE_REQUEST_TERMINATE), GRCORE_OK);
+  EXPECT_TRUE(grcore_context_request_pending(f, GRCORE_REQUEST_TERMINATE));
+  grcore_port_release(p);
+  // The owner's own terminate is mirrored too.
+  GRCORE_Context * g = sibling(w);
+  ASSERT_EQ(grcore_context_follow(g, w.ctx), GRCORE_OK);
+  GRCORE_Context * leader2 = sibling(w);
+  ASSERT_EQ(grcore_context_follow(g, leader2), GRCORE_OK) << "following another replaces the leader";
+  EXPECT_EQ(grcore_context_terminate(leader2), GRCORE_OK);
+  EXPECT_TRUE(grcore_context_request_pending(g, GRCORE_REQUEST_TERMINATE));
+  EXPECT_EQ(grcore_context_destroy(leader2), GRCORE_OK);
+  EXPECT_EQ(grcore_context_destroy(g), GRCORE_OK);
+  EXPECT_EQ(grcore_context_destroy(f), GRCORE_OK);
+}
+
+TEST(Follow, AFollowerRunInsideTheLeadersRunStopsAtItsNextPoll) {
+  for (bool follow : {true, false}) {
+    RunWorld w;
+    GRCORE_Context * f = sibling(w);
+    if (follow) {
+      ASSERT_EQ(grcore_context_follow(f, w.ctx), GRCORE_OK);
+    }
+    CountingGuest g;
+    g.n = 100000;
+    GRCORE_Result inner = GRCORE_ERR_INTERNAL;
+    GRCORE_Outcome inner_outcome = GRCORE_OUTCOME_FINISHED;
+    Fn fn{[&](GRCORE_Context * c) {
+      // A host callback of the leader's run: a terminate arrives from another
+      // thread, and the work it runs on the follower must stop at a poll.
+      GRCORE_Port * p = port_of(c);
+      std::thread([p] { EXPECT_EQ(grcore_port_post(p, GRCORE_REQUEST_TERMINATE), GRCORE_OK); }).join();
+      grcore_port_release(p);
+      inner = grcore_run(f, counting_entry, &g, &inner_outcome);
+      return grcore_poll(c, GRCORE_Location{__FILE__, __LINE__}) == GRCORE_VERDICT_UNWIND
+          ? GRCORE_STEP_UNWOUND : GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome outcome;
+    EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
+    if (follow) {
+      EXPECT_EQ(inner, GRCORE_ERR_LIMIT);
+      EXPECT_EQ(g.pos, 0u) << "stopped at its first poll";
+    } else {
+      EXPECT_EQ(inner, GRCORE_OK) << "the control: nothing reaches a context that does not follow";
+      EXPECT_EQ(g.pos, g.n);
+    }
+    EXPECT_FALSE(grcore_context_request_pending(f, GRCORE_REQUEST_TERMINATE)) << "its run's end cleared it";
+    EXPECT_EQ(grcore_context_destroy(f), GRCORE_OK);
+  }
+}
+
+TEST(Follow, AFollowerStartingARunTakesItsLeadersPendingStop) {
+  RunWorld w;
+  GRCORE_Context * f = sibling(w);
+  CountingGuest first, second;
+  first.n = second.n = 1000;
+  GRCORE_Result runs[2] = {GRCORE_ERR_INTERNAL, GRCORE_ERR_INTERNAL};
+  Fn fn{[&](GRCORE_Context * c) {
+    // Posted before the link exists, so only the sync at the start of the
+    // follower's run can carry it; and again after the first run's end cleared
+    // the follower's copy.
+    EXPECT_EQ(grcore_context_terminate(c), GRCORE_OK);
+    EXPECT_EQ(grcore_context_follow(f, c), GRCORE_OK);
+    GRCORE_Outcome o;
+    runs[0] = grcore_run(f, counting_entry, &first, &o);
+    runs[1] = grcore_run(f, counting_entry, &second, &o);
+    (void)grcore_poll(c, GRCORE_Location{__FILE__, __LINE__});
+    return GRCORE_STEP_UNWOUND;
+  }};
+  GRCORE_Outcome outcome;
+  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
+  EXPECT_EQ(runs[0], GRCORE_ERR_LIMIT);
+  EXPECT_EQ(runs[1], GRCORE_ERR_LIMIT);
+  EXPECT_EQ(first.pos, 0u);
+  EXPECT_EQ(second.pos, 0u);
+  // The leader's run is over and its terminate with it: a new run of the
+  // follower goes to the end.
+  CountingGuest third;
+  third.n = 10;
+  GRCORE_Outcome o;
+  EXPECT_EQ(grcore_run(f, counting_entry, &third, &o), GRCORE_OK);
+  EXPECT_EQ(third.pos, third.n);
+  EXPECT_EQ(grcore_context_destroy(f), GRCORE_OK);
+}
+
+TEST(Follow, IsRefusedForAnotherGroupItselfAndANullFollower) {
+  RunWorld w, other;
+  GRCORE_Context * f = sibling(w);
+  EXPECT_EQ(grcore_context_follow(f, other.ctx), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_follow(f, f), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_follow(nullptr, w.ctx), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_follow(f, nullptr), GRCORE_OK) << "following no one is allowed";
+  EXPECT_EQ(grcore_context_release(f), GRCORE_OK);
+  EXPECT_EQ(grcore_context_follow(f, w.ctx), GRCORE_ERR_INVALID) << "a follower the caller does not own";
+  EXPECT_EQ(grcore_context_acquire(f), GRCORE_OK);
+  EXPECT_EQ(grcore_context_release(w.ctx), GRCORE_OK);
+  EXPECT_EQ(grcore_context_follow(f, w.ctx), GRCORE_ERR_INVALID) << "a leader the caller does not own";
+  EXPECT_EQ(grcore_context_acquire(w.ctx), GRCORE_OK);
+  EXPECT_EQ(grcore_context_destroy(f), GRCORE_OK);
+}
+
+TEST(Follow, DestroyingEitherContextEndsTheLink) {
+  RunWorld w;
+  GRCORE_Context * a = sibling(w);
+  GRCORE_Context * b = sibling(w);
+  GRCORE_Context * c = sibling(w);
+  ASSERT_EQ(grcore_context_follow(a, w.ctx), GRCORE_OK);
+  ASSERT_EQ(grcore_context_follow(b, w.ctx), GRCORE_OK);
+  ASSERT_EQ(grcore_context_follow(c, b), GRCORE_OK);
+  // A follower goes first: the leader posts to the one left.
+  EXPECT_EQ(grcore_context_destroy(a), GRCORE_OK);
+  GRCORE_Port * p = port_of(w.ctx);
+  EXPECT_EQ(grcore_port_post(p, GRCORE_REQUEST_TIME), GRCORE_OK);
+  EXPECT_TRUE(grcore_context_request_pending(b, GRCORE_REQUEST_TIME));
+  EXPECT_FALSE(grcore_context_request_pending(c, GRCORE_REQUEST_TIME)) << "following is one step";
+  grcore_port_release(p);
+  // A leader goes first: its follower runs and is destroyed as usual.
+  EXPECT_EQ(grcore_context_destroy(b), GRCORE_OK);
+  CountingGuest g;
+  g.n = 5;
+  GRCORE_Outcome o;
+  EXPECT_EQ(grcore_run(c, counting_entry, &g, &o), GRCORE_OK);
+  EXPECT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

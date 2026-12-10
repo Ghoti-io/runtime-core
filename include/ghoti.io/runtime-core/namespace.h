@@ -369,6 +369,7 @@
 #define grcore_context_stack GHOTIIO_RUNTIME_CORE(grcore_context_stack)
 #define grcore_context_state GHOTIIO_RUNTIME_CORE(grcore_context_state)
 #define grcore_context_terminate GHOTIIO_RUNTIME_CORE(grcore_context_terminate)
+#define grcore_context_follow GHOTIIO_RUNTIME_CORE(grcore_context_follow)
 #define grcore_context_transition GHOTIIO_RUNTIME_CORE(grcore_context_transition)
 #define grcore_context_unpark GHOTIIO_RUNTIME_CORE(grcore_context_unpark)
 #define grcore_context_unwind_result GHOTIIO_RUNTIME_CORE(grcore_context_unwind_result)

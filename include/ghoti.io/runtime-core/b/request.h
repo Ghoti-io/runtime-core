@@ -193,6 +193,42 @@ GRCORE_API GRCORE_Result grcore_context_clear_request(
  */
 GRCORE_API GRCORE_Result grcore_context_terminate(GRCORE_Context * context);
 
+/**
+ * @brief Makes `follower` receive the stop requests posted to `leader`.
+ *
+ * From now on a terminate or a time request posted to the leader, through a
+ * port or with ::grcore_context_terminate, is set on the follower as well, as
+ * if it had been posted to it; and when the follower starts a run or a
+ * resume it takes the ones its leader has pending at that moment. Nothing
+ * else is shared: not an interrupt, not a service kind, not the budgets, and
+ * not the leader's own leader (following is one step, never transitive).
+ *
+ * It is for a context that does work on its leader's behalf, such as a
+ * sandboxed module a host runs from inside a callback of the leader's run:
+ * stopping the leader's run stops that work at its next poll, instead of
+ * waiting for it to end or spend its own budget. The follower carries a
+ * mirrored request out as its own (a terminate unwinds its run, a time is
+ * its keys' to decide) and its end of run clears it as usual; the leader's
+ * request is untouched.
+ *
+ * A follower has one leader; following another replaces it, and a NULL
+ * leader stops following. A leader may have any number of followers.
+ * Destroying either context ends the link. The cost is on the posting side
+ * only: a poll's fast path is unchanged.
+ *
+ * @param follower The context to receive the requests. The caller must own
+ *   it, and it must not be tearing down.
+ * @param leader The context to receive them from, or NULL. The caller must
+ *   own it too, it must be of the same group, not tearing down, and not
+ *   `follower`.
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID (nothing changes) for a NULL
+ *   follower, a context the caller does not own or that is tearing down, a
+ *   leader of another group, or a context following itself;
+ *   ::GRCORE_ERR_OOM (likewise).
+ */
+GRCORE_API GRCORE_Result grcore_context_follow(
+    GRCORE_Context * follower, GRCORE_Context * leader);
+
 #ifdef __cplusplus
 }
 #endif

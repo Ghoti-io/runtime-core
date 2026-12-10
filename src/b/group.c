@@ -77,9 +77,15 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_OOM;
   }
+  if (GCU_MUTEX_CREATE(g->follow_mutex) != 0) {
+    GCU_MUTEX_DESTROY(g->region_mutex);
+    allocator->free_fn(allocator->ctx, g);
+    return GRCORE_ERR_OOM;
+  }
   grcore_meter_init(&g->meter);
   grcore_counting_init(&g->counting, &g->meter, allocator, pages);
   if (grcore_handles_table_init(&g->handles, g) != GRCORE_OK) {
+    GCU_MUTEX_DESTROY(g->follow_mutex);
     GCU_MUTEX_DESTROY(g->region_mutex);
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_OOM;
@@ -178,6 +184,7 @@ GRCORE_Result grcore_group_destroy(GRCORE_Group * group) {
   if (group->regions != NULL) {
     group->counting.allocator.free_fn(group->counting.allocator.ctx, group->regions);
   }
+  GCU_MUTEX_DESTROY(group->follow_mutex);
   GCU_MUTEX_DESTROY(group->region_mutex);
   group->allocator->free_fn(group->allocator->ctx, group);
   return GRCORE_OK;

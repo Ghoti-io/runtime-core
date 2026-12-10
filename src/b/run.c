@@ -122,6 +122,7 @@ GRCORE_Result grcore_run(GRCORE_Context * context, GRCORE_EntryFn entry,
   context->entry = entry;
   context->entry_state = state;
   begin_run(context);
+  grcore_context_follow_sync(context);
   grcore_context_transition(context, GRCORE_CONFIG_RUNNING);
   /* The native-stack limit is measured from here (AD-28). */
   grcore_context_native_limit_here(context);
@@ -153,6 +154,7 @@ GRCORE_Result grcore_resume(
   }
   grcore_context_clear_edge_requests(context, saw_time, saw_interrupt);
   begin_run(context);
+  grcore_context_follow_sync(context);
   grcore_context_transition(context, GRCORE_CONFIG_RUNNING);
   /* A resume may be on another thread, and so on another native stack. */
   grcore_context_native_limit_here(context);

@@ -123,6 +123,13 @@ struct GRCORE_Context {
   const GRCORE_Key ** kind_keys; ///< Owner only; `kind_count` entries.
   size_t kind_capacity;
   GRCORE_Port * port;    ///< The context's own reference. Owner only.
+  /* Following (b/request.h): the context whose stop requests this one also
+   * receives, and the contexts that receive this one's. Under the group's
+   * `follow_mutex`. */
+  GRCORE_Context * leader;
+  GRCORE_Context ** followers;
+  size_t follower_count;
+  size_t follower_capacity;
   /* What the poll in progress sees as pending (AD-5): the request word and
    * the overflow set, copied when the poll starts. A handler that clears its
    * own request does not change what a handler after it is told. The overflow
@@ -403,6 +410,18 @@ GRCORE_Result grcore_context_port_ensure(
 
 /** @brief Cuts the port from the context and drops the context's reference. */
 void grcore_context_port_detach(GRCORE_Context * context);
+
+/** @brief Sets `bits` (stop requests only) on every follower of `context`.
+ *  Takes the group's follow lock: a caller may hold a port's mutex. */
+void grcore_context_mirror_to_followers(GRCORE_Context * context, uint64_t bits);
+
+/** @brief At the start of a run or a resume: a follower takes the stop
+ *  requests its leader has pending, which its own copy, cleared by the end
+ *  of its last run, may have lost. */
+void grcore_context_follow_sync(GRCORE_Context * context);
+
+/** @brief At destroy: the context leaves its leader and frees its followers. */
+void grcore_context_follow_detach(GRCORE_Context * context);
 
 /**
  * @brief Blocks until the context's request word is non-zero or the timeout

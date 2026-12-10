@@ -70,6 +70,10 @@ struct GRCORE_Group {
   GRCORE_ALIGN8 uint64_t in_flight;
   /** Holds by kind (RC-33); touched only through `__atomic`. */
   GRCORE_ALIGN8 uint64_t holds[GRCORE_GROUP_HOLD_KIND_COUNT];
+  /** Guards every context's `leader` and `followers` (request.c): a follower
+   *  and its leader may be on different threads. Taken after a port's mutex,
+   *  never before. */
+  GCU_MUTEX_T follow_mutex;
 };
 
 /** Address space of `size` bytes (a multiple of the default page size) from
