@@ -1,0 +1,19 @@
+# 22 group charge refusal is oom
+# defect: the group's limit refusing a charge is reported as the allocator failing
+# caught by: the group meter test that tells a limit's refusal from an allocation failure
+# test: testGroup_meter
+# filter: GroupMeter.ALimitsRefusalIsLimitAndTheAllocatorFailingIsOom
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/group.c
++++ b/src/b/group.c
+@@ -152,7 +152,7 @@
+   }
+   if (!grcore_counting_charge(&group->counting, bytes)) {
+     /* The limit refused it, as for every charge core makes. */
+-    return GRCORE_ERR_LIMIT;
++    return GRCORE_ERR_OOM; /* planted */
+   }
+   __atomic_add_fetch(&group->charged, bytes, __ATOMIC_RELAXED);
+   return GRCORE_OK;

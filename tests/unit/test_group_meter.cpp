@@ -10,6 +10,8 @@
 
 #include "test_helpers.h"
 
+#include <ghoti.io/runtime-core/b/region.h>
+
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -108,7 +110,7 @@ TEST(GroupMeter, TheLimitRefusesAnAllocationAMappingAndAChargeAlike) {
   ASSERT_NE(m, nullptr);
   ASSERT_EQ(grcore_group_charge(w.g, 600), GRCORE_OK);
   // 400 bytes are left under the limit, and no reserve past it.
-  EXPECT_EQ(grcore_group_charge(w.g, 401), GRCORE_ERR_OOM);
+  EXPECT_EQ(grcore_group_charge(w.g, 401), GRCORE_ERR_LIMIT);
   EXPECT_EQ(al->malloc_fn(al->ctx, 401), nullptr);
   EXPECT_EQ(al->calloc_fn(al->ctx, 401, 1), nullptr);
   EXPECT_EQ(pp->map(pp->ctx, page), nullptr);
@@ -119,7 +121,7 @@ TEST(GroupMeter, TheLimitRefusesAnAllocationAMappingAndAChargeAlike) {
   void * p = al->malloc_fn(al->ctx, 400);
   ASSERT_NE(p, nullptr);
   EXPECT_EQ(grcore_group_memory_in_use(w.g), page + 1000);
-  EXPECT_EQ(grcore_group_charge(w.g, 1), GRCORE_ERR_OOM);
+  EXPECT_EQ(grcore_group_charge(w.g, 1), GRCORE_ERR_LIMIT);
   // Growing past it is refused and leaves the block as it was.
   EXPECT_EQ(al->realloc_fn(al->ctx, p, 401), nullptr);
   EXPECT_EQ(grcore_group_memory_in_use(w.g), page + 1000);
@@ -127,7 +129,7 @@ TEST(GroupMeter, TheLimitRefusesAnAllocationAMappingAndAChargeAlike) {
   // until enough is given back.
   ASSERT_EQ(grcore_group_set_memory_limit(w.g, 100), GRCORE_OK);
   EXPECT_EQ(grcore_group_memory_in_use(w.g), page + 1000);
-  EXPECT_EQ(grcore_group_charge(w.g, 1), GRCORE_ERR_OOM);
+  EXPECT_EQ(grcore_group_charge(w.g, 1), GRCORE_ERR_LIMIT);
   ASSERT_EQ(grcore_group_set_memory_limit(w.g, GRCORE_UNLIMITED), GRCORE_OK);
   EXPECT_EQ(grcore_group_charge(w.g, 1), GRCORE_OK);
   EXPECT_EQ(grcore_group_release(w.g, 601), GRCORE_OK);
@@ -259,6 +261,34 @@ TEST(GroupMeter, ThreadsRacingForTheLastBytesNeverPassTheLimitTogether) {
   EXPECT_EQ(grcore_group_memory_in_use(w.g), 0u);
   EXPECT_EQ(grcore_group_memory_refusals(w.g),
       static_cast<uint64_t>(kThreads) * kRounds - granted.load());
+}
+
+TEST(GroupMeter, ALimitsRefusalIsLimitAndTheAllocatorFailingIsOom) {
+  // The limit refuses: ERR_LIMIT, from a charge and from a group-level
+  // structure charged to the meter (a shared region) alike.
+  {
+    Group w;
+    ASSERT_EQ(grcore_group_set_memory_limit(w.g, grcore_group_memory_in_use(w.g)), GRCORE_OK);
+    EXPECT_EQ(grcore_group_charge(w.g, 1), GRCORE_ERR_LIMIT);
+    GRCORE_Region * r = nullptr;
+    EXPECT_EQ(grcore_region_create(w.g, 0, 64, &r), GRCORE_ERR_LIMIT);
+    EXPECT_EQ(grcore_group_memory_refusals(w.g), 2u);
+  }
+  // The allocator fails with no limit set: ERR_OOM, and nothing counted as a
+  // refusal; the charge, which allocates nothing, still succeeds.
+  {
+    TrackingAllocator t;
+    GRCORE_Group * g;
+    ASSERT_EQ(grcore_group_create(t.get(), nullptr, &g), GRCORE_OK);
+    t.fail_at = t.calls + 1;
+    GRCORE_Region * r = nullptr;
+    EXPECT_EQ(grcore_region_create(g, 0, 64, &r), GRCORE_ERR_OOM);
+    t.fail_at = 0;
+    EXPECT_EQ(grcore_group_memory_refusals(g), 0u);
+    EXPECT_EQ(grcore_group_charge(g, 1), GRCORE_OK);
+    EXPECT_EQ(grcore_group_release(g, 1), GRCORE_OK);
+    EXPECT_EQ(grcore_group_destroy(g), GRCORE_OK);
+  }
 }
 
 int main(int argc, char ** argv) {

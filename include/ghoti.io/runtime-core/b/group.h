@@ -164,8 +164,9 @@ GRCORE_API uint64_t grcore_group_memory_blocks(const GRCORE_Group * group);
  *
  * @param group The group.
  * @param bytes The bytes to charge; zero charges nothing and succeeds.
- * @return ::GRCORE_OK, ::GRCORE_ERR_INVALID for NULL, or ::GRCORE_ERR_OOM when
- *   the limit refuses it.
+ * @return ::GRCORE_OK, ::GRCORE_ERR_INVALID for NULL, or ::GRCORE_ERR_LIMIT
+ *   when the limit refuses it (a limit's refusal is ::GRCORE_ERR_LIMIT
+ *   throughout; ::GRCORE_ERR_OOM is the allocator failing).
  */
 GRCORE_API GRCORE_Result grcore_group_charge(GRCORE_Group * group,
     uint64_t bytes);

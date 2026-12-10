@@ -151,7 +151,8 @@ GRCORE_Result grcore_group_charge(GRCORE_Group * group, uint64_t bytes) {
     return GRCORE_OK;
   }
   if (!grcore_counting_charge(&group->counting, bytes)) {
-    return GRCORE_ERR_OOM;
+    /* The limit refused it, as for every charge core makes. */
+    return GRCORE_ERR_LIMIT;
   }
   __atomic_add_fetch(&group->charged, bytes, __ATOMIC_RELAXED);
   return GRCORE_OK;
