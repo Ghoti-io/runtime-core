@@ -62,6 +62,9 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   g->region_next_id = 0;
   g->region_bytes = 0;
   g->in_flight = 0;
+  g->region_pages = pages == grcore_page_provider_default()
+      ? grcore_region_pages_default()
+      : NULL;
   if (!grcore_entropy(&g->master_seed, sizeof g->master_seed)) {
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_IO;

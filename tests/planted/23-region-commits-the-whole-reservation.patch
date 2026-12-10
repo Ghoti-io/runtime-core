@@ -1,0 +1,19 @@
+# 23 region commits the whole reservation
+# defect: a grow commits every page left in the reservation, not the new length's
+# caught by: the host region pages test, which counts the committed bytes
+# test: testRegion
+# filter: Region.AHostsRegionPagesReserveTheMaximumAndCommitOnlyAsItGrows
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/region.c
++++ b/src/b/region.c
+@@ -298,7 +298,7 @@
+       result = GRCORE_ERR_LIMIT;
+     } else if (region->pages != NULL &&
+         !region->pages->commit(region->pages->ctx, region->base + region->committed,
+-            delta)) {
++            region->reserved - region->committed)) { /* planted */
+       grcore_counting_uncharge(&g->counting, delta);
+       result = GRCORE_ERR_OOM;
+     } else {

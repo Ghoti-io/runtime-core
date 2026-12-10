@@ -261,6 +261,8 @@
 #define grcore_charge_drop GHOTIIO_RUNTIME_CORE(grcore_charge_drop)
 #define grcore_group_memory_in_flight GHOTIIO_RUNTIME_CORE(grcore_group_memory_in_flight)
 #define grcore_counting_force GHOTIIO_RUNTIME_CORE(grcore_counting_force)
+#define grcore_group_set_region_pages GHOTIIO_RUNTIME_CORE(grcore_group_set_region_pages)
+#define grcore_region_pages_default GHOTIIO_RUNTIME_CORE(grcore_region_pages_default)
 #define grcore_region_create GHOTIIO_RUNTIME_CORE(grcore_region_create)
 #define grcore_region_create_external GHOTIIO_RUNTIME_CORE(grcore_region_create_external)
 #define grcore_region_retain GHOTIIO_RUNTIME_CORE(grcore_region_retain)

@@ -62,6 +62,8 @@ struct GRCORE_Group {
   uint64_t region_next_id;
   /** Bytes the regions are charged for; touched only through `__atomic`. */
   GRCORE_ALIGN8 uint64_t region_bytes;
+  /** How regions reserve and commit (NULL: map whole); under `region_mutex`. */
+  const struct GRCORE_RegionPages * region_pages;
   /** Bytes in flight between contexts (RC-32, charge.c), on the meter without
    *  its limit; touched only through `__atomic`. */
   GRCORE_ALIGN8 uint64_t in_flight;
@@ -71,6 +73,8 @@ struct GRCORE_Group {
  *  the default provider, neither readable nor writable; released with the
  *  default provider's `unmap`. NULL on failure. */
 void * grcore_page_reserve(size_t size);
+/** The region pages built in for the default provider (region.c). */
+const struct GRCORE_RegionPages * grcore_region_pages_default(void);
 
 /** Makes a page-aligned range of a reservation readable, writable and
  *  zero-filled. */

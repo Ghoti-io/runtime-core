@@ -412,6 +412,119 @@ TEST(Region, EveryAllocationFailureOfAttachIsRefusedAndTakesNoReference) {
   EXPECT_TRUE(succeeded);
 }
 
+namespace {
+
+/* A host's region pages over the default provider's reserve and commit
+ * (mmap PROT_NONE, then mprotect), counting what it was asked for. */
+struct HostRegionPages {
+  GRCORE_RegionPages ops{};
+  int reservations = 0;  // live
+  size_t committed = 0;  // bytes asked for, in total
+  bool fail_commit = false;
+  HostRegionPages() {
+    ops.ctx = this;
+    ops.reserve = [](void * ctx, size_t size) -> void * {
+      auto * h = static_cast<HostRegionPages *>(ctx);
+      const GRCORE_RegionPages * d = default_pages();
+      void * p = d->reserve(d->ctx, size);
+      h->reservations += p != nullptr;
+      return p;
+    };
+    ops.commit = [](void * ctx, void * ptr, size_t size) -> bool {
+      auto * h = static_cast<HostRegionPages *>(ctx);
+      if (h->fail_commit) {
+        return false;
+      }
+      h->committed += size;
+      const GRCORE_RegionPages * d = default_pages();
+      return d->commit(d->ctx, ptr, size);
+    };
+    ops.release = [](void * ctx, void * ptr, size_t size) {
+      auto * h = static_cast<HostRegionPages *>(ctx);
+      h->reservations--;
+      const GRCORE_RegionPages * d = default_pages();
+      d->release(d->ctx, ptr, size);
+    };
+  }
+  /* The host's backing: whole mappings from the default provider, already
+   * readable, writable and zero, so commit has nothing left to do. A real
+   * host reserves address space and commits it; what this test checks is
+   * that core calls these, and charges only what it committed. */
+  static const GRCORE_RegionPages * default_pages() {
+    static const GRCORE_RegionPages backing = {
+        nullptr,
+        [](void *, size_t size) -> void * {
+          const GRCORE_PageProvider * p = grcore_page_provider_default();
+          return p->map(p->ctx, size);
+        },
+        [](void *, void * ptr, size_t size) -> bool { return ptr != nullptr && size != 0; },
+        [](void *, void * ptr, size_t size) {
+          const GRCORE_PageProvider * p = grcore_page_provider_default();
+          p->unmap(p->ctx, ptr, size);
+        }};
+    return &backing;
+  }
+};
+
+} // namespace
+
+TEST(Region, AHostsRegionPagesReserveTheMaximumAndCommitOnlyAsItGrows) {
+  FakePages pages;
+  HostRegionPages host;
+  Group g(&pages.vtable);
+  ASSERT_EQ(grcore_group_set_region_pages(g.g, &host.ops), GRCORE_OK);
+  GRCORE_Region * r = nullptr;
+  ASSERT_EQ(grcore_region_create(g.g, page() + 1, 64 * page(), &r), GRCORE_OK);
+  EXPECT_EQ(pages.live, 0) << "nothing mapped whole through the provider";
+  EXPECT_EQ(host.reservations, 1);
+  EXPECT_EQ(host.committed, 2 * page()) << "the length, in whole pages";
+  EXPECT_EQ(grcore_group_region_bytes(g.g), 2 * page());
+  auto * base = static_cast<unsigned char *>(grcore_region_data(r));
+  base[page()] = 7;
+  ASSERT_EQ(grcore_region_grow(r, 5 * page()), GRCORE_OK);
+  EXPECT_EQ(host.committed, 5 * page()) << "only the new pages";
+  EXPECT_EQ(grcore_group_region_bytes(g.g), 5 * page()) << "the charge follows";
+  EXPECT_EQ(base[page()], 7);
+  base[5 * page() - 1] = 1;
+  host.fail_commit = true;
+  EXPECT_EQ(grcore_region_grow(r, 6 * page()), GRCORE_ERR_OOM);
+  EXPECT_EQ(grcore_region_length(r), 5 * page()) << "unchanged";
+  EXPECT_EQ(grcore_group_region_bytes(g.g), 5 * page()) << "nothing charged";
+  host.fail_commit = false;
+  EXPECT_EQ(grcore_group_set_region_pages(g.g, nullptr), GRCORE_ERR_INVALID)
+      << "not while a region lives";
+  grcore_region_release(r);
+  EXPECT_EQ(host.reservations, 0) << "released through the host's pages";
+  EXPECT_EQ(grcore_group_region_bytes(g.g), 0u);
+  // NULL puts back the group's default: for a host's provider, map whole.
+  ASSERT_EQ(grcore_group_set_region_pages(g.g, nullptr), GRCORE_OK);
+  ASSERT_EQ(grcore_region_create(g.g, 1, 4 * page(), &r), GRCORE_OK);
+  EXPECT_EQ(pages.live, 1);
+  EXPECT_EQ(host.reservations, 0);
+  grcore_region_release(r);
+  EXPECT_EQ(pages.live, 0);
+}
+
+TEST(Region, RegionPagesWithAMissingMemberAreRefused) {
+  Group g;
+  HostRegionPages host;
+  GRCORE_RegionPages partial = host.ops;
+  partial.commit = nullptr;
+  EXPECT_EQ(grcore_group_set_region_pages(g.g, &partial), GRCORE_ERR_INVALID);
+  partial = host.ops;
+  partial.reserve = nullptr;
+  EXPECT_EQ(grcore_group_set_region_pages(g.g, &partial), GRCORE_ERR_INVALID);
+  partial = host.ops;
+  partial.release = nullptr;
+  EXPECT_EQ(grcore_group_set_region_pages(g.g, &partial), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_group_set_region_pages(nullptr, &host.ops), GRCORE_ERR_INVALID);
+  // The default group still reserves with its built-in pages.
+  GRCORE_Region * r = nullptr;
+  ASSERT_EQ(grcore_region_create(g.g, 1, 1u << 20, &r), GRCORE_OK);
+  EXPECT_EQ(host.reservations, 0);
+  grcore_region_release(r);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

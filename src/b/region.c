@@ -49,7 +49,9 @@ struct GRCORE_Region {
   size_t length;     ///< Published with release ordering; read with acquire.
   size_t refs;       ///< Touched only through `__atomic` builtins.
   uint64_t id;
-  bool reserving;    ///< Reserved by the default provider, committed as it grows.
+  /** The group's region pages when it was made, which reserved it and
+   *  commit it as it grows; NULL when the group's provider mapped it whole. */
+  const GRCORE_RegionPages * pages;
   GRCORE_RegionReleaseFn release;
   void * user;
   GCU_MUTEX_T mutex;
@@ -101,6 +103,15 @@ static GRCORE_Result enlist(GRCORE_Group * g, GRCORE_Region * r) {
   return result;
 }
 
+/* Gives back a region's address space, whichever way it was taken. */
+static void unreserve(GRCORE_Region * r) {
+  if (r->pages != NULL) {
+    r->pages->release(r->pages->ctx, r->base, r->reserved);
+  } else {
+    r->group->pages->unmap(r->group->pages->ctx, r->base, r->reserved);
+  }
+}
+
 /* Frees the region's memory and record. It is no longer in the list. */
 static void destroy(GRCORE_Region * r) {
   GRCORE_Group * g = r->group;
@@ -113,7 +124,7 @@ static void destroy(GRCORE_Region * r) {
       grcore_counting_uncharge(&g->counting, r->committed);
       __atomic_sub_fetch(&g->region_bytes, (uint64_t)r->committed, __ATOMIC_RELAXED);
     }
-    g->pages->unmap(g->pages->ctx, r->base, r->reserved);
+    unreserve(r);
   }
   GCU_MUTEX_DESTROY(r->mutex);
   g->counting.allocator.free_fn(g->counting.allocator.ctx, r);
@@ -163,24 +174,28 @@ GRCORE_Result grcore_region_create(GRCORE_Group * group, size_t length,
   if (result != GRCORE_OK) {
     return result;
   }
-  /* Address space only, through the default provider; a host's provider maps
-   * the whole maximum (b/region.h). */
-  r->reserving = group->pages == grcore_page_provider_default();
-  r->base = r->reserving ? grcore_page_reserve(reserved)
-                         : group->pages->map(group->pages->ctx, reserved);
+  /* Address space only, through the group's region pages; without them the
+   * group's provider maps the whole maximum (b/region.h). The pages are read
+   * under the mutex that grcore_group_set_region_pages takes. */
+  GCU_MUTEX_LOCK(group->region_mutex);
+  r->pages = group->region_pages;
+  GCU_MUTEX_UNLOCK(group->region_mutex);
+  r->base = r->pages != NULL ? r->pages->reserve(r->pages->ctx, reserved)
+                             : group->pages->map(group->pages->ctx, reserved);
   if (r->base == NULL) {
     unmake(r);
     return GRCORE_ERR_OOM;
   }
   r->reserved = reserved;
   if (charge != 0 && !grcore_counting_charge(&group->counting, charge)) {
-    group->pages->unmap(group->pages->ctx, r->base, reserved);
+    unreserve(r);
     unmake(r);
     return GRCORE_ERR_LIMIT;
   }
-  if (charge != 0 && r->reserving && !grcore_page_commit(r->base, charge)) {
+  if (charge != 0 && r->pages != NULL &&
+      !r->pages->commit(r->pages->ctx, r->base, charge)) {
     grcore_counting_uncharge(&group->counting, charge);
-    group->pages->unmap(group->pages->ctx, r->base, reserved);
+    unreserve(r);
     unmake(r);
     return GRCORE_ERR_OOM;
   }
@@ -281,8 +296,9 @@ GRCORE_Result grcore_region_grow(GRCORE_Region * region, size_t new_length) {
     size_t delta = charge - region->committed;
     if (!grcore_counting_charge(&g->counting, delta)) {
       result = GRCORE_ERR_LIMIT;
-    } else if (region->reserving &&
-        !grcore_page_commit(region->base + region->committed, delta)) {
+    } else if (region->pages != NULL &&
+        !region->pages->commit(region->pages->ctx, region->base + region->committed,
+            delta)) {
       grcore_counting_uncharge(&g->counting, delta);
       result = GRCORE_ERR_OOM;
     } else {
@@ -393,4 +409,52 @@ void grcore_context_regions_free(GRCORE_Context * context) {
   a->free_fn(a->ctx, context->regions);
   context->regions = NULL;
   context->regions_cap = 0;
+}
+
+/* The region pages of the default provider: PROT_NONE then mprotect, or
+ * MEM_RESERVE then MEM_COMMIT (page.c); a reservation is released as the
+ * default provider unmaps a mapping. */
+static void * default_reserve(void * ctx, size_t size) {
+  (void)ctx;
+  return grcore_page_reserve(size);
+}
+
+static bool default_commit(void * ctx, void * ptr, size_t size) {
+  (void)ctx;
+  return grcore_page_commit(ptr, size);
+}
+
+static void default_release(void * ctx, void * ptr, size_t size) {
+  (void)ctx;
+  const GRCORE_PageProvider * p = grcore_page_provider_default();
+  p->unmap(p->ctx, ptr, size);
+}
+
+static const GRCORE_RegionPages default_region_pages = {
+    NULL, default_reserve, default_commit, default_release};
+
+const GRCORE_RegionPages * grcore_region_pages_default(void) {
+  return &default_region_pages;
+}
+
+GRCORE_Result grcore_group_set_region_pages(
+    GRCORE_Group * group, const GRCORE_RegionPages * pages) {
+  if (group == NULL || (pages != NULL && (pages->reserve == NULL ||
+                                          pages->commit == NULL ||
+                                          pages->release == NULL))) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_Result result = GRCORE_OK;
+  GCU_MUTEX_LOCK(group->region_mutex);
+  if (group->nregions != 0) {
+    result = GRCORE_ERR_INVALID;
+  } else if (pages != NULL) {
+    group->region_pages = pages;
+  } else {
+    group->region_pages = group->pages == grcore_page_provider_default()
+        ? grcore_region_pages_default()
+        : NULL;
+  }
+  GCU_MUTEX_UNLOCK(group->region_mutex);
+  return result;
 }

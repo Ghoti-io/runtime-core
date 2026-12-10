@@ -2290,18 +2290,24 @@ Nothing is charged (the host's library pays for it), `grow` only publishes a
 larger length, and the host's `release` runs once, when the last reference
 goes.
 
-**Reservation needs the default page provider.** Reserving address space and
-committing it later are private to the default provider: `PROT_NONE` then
-`mprotect` on POSIX, `MEM_RESERVE` then `MEM_COMMIT` on Windows. A group with
-a host's own provider gets the region mapped whole through that provider's
-`map`, and is still charged only for the length it has grown to.
+**Reservation through the group's region pages.** Reserving address space
+and committing it later go through a `GRCORE_RegionPages` (reserve, commit,
+release) the group holds. The default provider's group has them built in:
+`PROT_NONE` then `mprotect` on POSIX, `MEM_RESERVE` then `MEM_COMMIT` on
+Windows. A host with a page provider of its own sets its own with
+`grcore_group_set_region_pages`, refused while a region of the group lives.
+Without them its group maps each region whole through the provider's `map`,
+still charged only for the length it has grown to. A region keeps the pages
+it was made with, so changing them later never mixes two backings in one
+region.
 
 **Rejected: reserve and commit as new provider members.** Adding them at the
-end of `GRCORE_PageProvider` would make every existing five-member
-initializer of the struct a partial one, which
+end of `GRCORE_PageProvider` would make every existing positional use of
+`GRCORE_PAGE_PROVIDER_INIT` a partial initializer, which
 `-Wmissing-field-initializers` refuses under `-Werror` in every library that
-builds a provider. Mapping the maximum through `map` costs a host's provider
-address space, not charged memory.
+builds a provider. A separate struct set on the group leaves those users
+alone, and is where the decision is made anyway: the group is what uses the
+provider.
 
 ## B, part 8: external charges and charges that move (RC-22, RC-32)
 

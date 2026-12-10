@@ -34,11 +34,14 @@
  *
  * **It never moves.** A region is reserved at its maximum length when it is
  * created, so its base (::grcore_region_data) is fixed for its life and a
- * pointer into it stays valid while the holder keeps a reference. Through the
- * default page provider the reservation is address space only, and pages are
- * committed as the region grows. A group with a page provider of the host's
- * own maps the region whole at its maximum. The region is charged for its
- * length either way, not its reservation.
+ * pointer into it stays valid while the holder keeps a reference. The
+ * reservation is address space only, and pages are committed as the region
+ * grows, through the group's region pages (::GRCORE_RegionPages): built in
+ * for the default page provider, and the host's own, set with
+ * ::grcore_group_set_region_pages, for a provider of its own. A group with a
+ * provider of the host's own and no region pages maps each region whole at
+ * its maximum through that provider. The region is charged for its length
+ * either way, not its reservation.
  *
  * **Length.** ::grcore_region_grow commits the new pages, charges the group
  * for them, and only then publishes the new length with a release store.
@@ -78,6 +81,7 @@
 #include <ghoti.io/runtime-core/b/group.h>
 #include <ghoti.io/runtime-core/core.h>
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -101,6 +105,41 @@ typedef struct GRCORE_RegionToken {
  * @param base The region's base.
  */
 typedef void (*GRCORE_RegionReleaseFn)(void * user, void * base);
+
+/**
+ * @brief How a group reserves address space for regions and commits it as
+ *   they grow.
+ *
+ * Every member is required. `reserve` returns `size` bytes (a non-zero
+ * multiple of the group's page size) of address space that cannot be
+ * touched, or NULL. `commit` makes a page-aligned range inside a reservation
+ * readable, writable and zero-filled, and returns false if it cannot.
+ * `release` gives back a whole reservation, with the size it was reserved
+ * with, committed or not. Never executable.
+ */
+typedef struct GRCORE_RegionPages {
+  void * ctx; ///< Passed to each call.
+  void * (*reserve)(void * ctx, size_t size);           ///< Takes address space.
+  bool (*commit)(void * ctx, void * ptr, size_t size);  ///< Makes part usable.
+  void (*release)(void * ctx, void * ptr, size_t size); ///< Gives it all back.
+} GRCORE_RegionPages;
+
+/**
+ * @brief Sets how the group reserves and commits regions' pages.
+ *
+ * For a group whose page provider is the host's own, so a growable region
+ * costs address space, not committed memory, up to its maximum. The group
+ * keeps the pointer: `pages` must outlive the group.
+ *
+ * @param group The group. No region of it may be alive.
+ * @param pages The operations, or NULL for the group's default: built in for
+ *   the default page provider; none for a provider of the host's own, which
+ *   maps each region whole.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for a NULL group, a member
+ *   that is NULL, or a group with a live region; nothing changes then.
+ */
+GRCORE_API GRCORE_Result grcore_group_set_region_pages(
+    GRCORE_Group * group, const GRCORE_RegionPages * pages);
 
 /**
  * @brief Creates a region of `length` bytes, growable to `max_length`.
