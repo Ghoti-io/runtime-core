@@ -41,7 +41,7 @@
 /* The key a recording logs each answer under: an engine record of core's
  * own (recorder.c), so the log's format is unchanged. */
 static const GRCORE_Key wait_key = GRCORE_KEY_INIT("grcore.wait", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, NULL, NULL, NULL, NULL, NULL);
+    GRCORE_PHASE_NONE, NULL, NULL, NULL, NULL, NULL, NULL);
 
 enum {
   OP_WAIT = 1,

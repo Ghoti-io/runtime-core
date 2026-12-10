@@ -36,9 +36,9 @@ void service_decide(GRCORE_Context * c, void * value, GRCORE_PollCall * call) {
   }
 }
 const GRCORE_Key kServiceKey = GRCORE_KEY_INIT("service", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_DECIDE, nullptr, service_decide, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_DECIDE, nullptr, service_decide, nullptr, nullptr, nullptr, nullptr);
 const GRCORE_Key kQuietKey = GRCORE_KEY_INIT("quiet", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_DECIDE, nullptr, service_decide, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_DECIDE, nullptr, service_decide, nullptr, nullptr, nullptr, nullptr);
 
 /* An ACT handler that records the verdict it is told at each poll. */
 struct Acts {
@@ -48,7 +48,7 @@ void act_record(GRCORE_Context *, void * value, GRCORE_PollCall * call) {
   static_cast<Acts *>(value)->told.push_back(grcore_pollcall_verdict(call));
 }
 const GRCORE_Key kActRecord = GRCORE_KEY_INIT("act-record", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_ACT, nullptr, act_record, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_ACT, nullptr, act_record, nullptr, nullptr, nullptr, nullptr);
 
 } // namespace
 

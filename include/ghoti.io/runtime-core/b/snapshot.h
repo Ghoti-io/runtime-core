@@ -31,8 +31,33 @@
  * pointer: every reference a key writes is an index or a name. It is
  * immutable once made, reference-counted with an atomic count, and may be
  * restored any number of times, into contexts on any thread, concurrently,
- * and may outlive the context it came from. It is an in-memory object: there
- * is no byte format and no file (recorded as not done in design.md).
+ * and may outlive the context it came from.
+ *
+ * **A snapshot is its bytes (RC-17, RC-46).** It holds one canonical byte
+ * form, which ::grcore_snapshot_bytes lends out and
+ * ::grcore_snapshot_from_bytes reads back: little-endian, fixed-width, with
+ * no padding, no address and no host-sized field, so bytes written on one
+ * host load on any other. It begins with a permanent prefix (a magic, the
+ * container kind, the format version, the producer and core's build
+ * identity), then core's own section (whether the source was paused and
+ * where, the fuel it had used, and its fuel, memory and depth limits; never
+ * memory in use, which the destination's meter has of its own), then the
+ * blobs, each with its key's name and its key's `snapshot_identity`. Bytes are read
+ * as hostile and checked whole before a snapshot exists:
+ * ::GRCORE_ERR_CORRUPT for bytes that break the format,
+ * ::GRCORE_ERR_UNSUPPORTED for a well-formed container this build cannot
+ * use (another kind, a later version, another build of this library), and
+ * ::GRCORE_ERR_LIMIT for more blobs than ::GRCORE_SNAPSHOT_MAX_BLOBS. A
+ * container is private to one build of this library. A restore compares
+ * each blob's writer with its destination key's `snapshot_identity` (key.h)
+ * before any hook runs, and refuses another build's blob as
+ * ::GRCORE_ERR_UNSUPPORTED naming the key. A blob's contents are its key's,
+ * and its `restore` hook reads them as hostile too.
+ *
+ * **The failure record.** A take or restore that fails leaves its result,
+ * the key it came from and a reason in the context's failure record
+ * (::grcore_context_snapshot_failure), so a refusal names the key that
+ * refused.
  *
  * **When one may be taken (AD-20).** Only by the owning thread, and only when
  * the context is paused or parked outside `run` with no budget scope open and
@@ -51,11 +76,13 @@
  * exactly as it was: a fresh, runnable context. A snapshot of a paused context
  * leaves the destination paused, resumable with ::grcore_resume.
  *
- * What the core itself captures: only whether the context was paused and where
- * (the line). What the host supplies again on the destination, as for a
- * fresh run: the group, the options and budgets (fuel used starts at zero;
- * the limits are the destination's), the page provider and allocator, and
- * every key that has no hooks.
+ * What the core itself captures: whether the context was paused and where
+ * (the line), and the fuel it had used, which the destination goes on from
+ * (a deterministic run counts as if it had not stopped). What the host
+ * supplies again on the destination, as for a fresh run: the group, the
+ * options and budgets (the limits are the destination's; the snapshot
+ * records the source's but does not apply them), the page provider and
+ * allocator, and every key that has no hooks.
  *
  * Threads: taking and restoring are the owner's, like every context call. A
  * snapshot's retain, release and readers are safe from any thread.
@@ -90,6 +117,39 @@ typedef struct GRCORE_Snapshot GRCORE_Snapshot;
 #else
 #define GRCORE_SNAPSHOT_MAX_BYTES (SIZE_MAX >> 1)
 #endif
+
+/** @brief The most blobs one snapshot holds. A take with more hooked keys, and
+ *   bytes that claim more, are ::GRCORE_ERR_LIMIT. */
+#define GRCORE_SNAPSHOT_MAX_BLOBS 4096u
+
+/**
+ * @brief Why the last take or restore on a context failed.
+ */
+typedef struct GRCORE_SnapshotFailure {
+  GRCORE_Result result; ///< ::GRCORE_OK after a call that succeeded.
+  /** The name of the key whose hook failed, or that a check names; NULL for
+   *  a refusal of core's own. Valid while that key is registered. */
+  const char * key;
+  /** A static description, or NULL when the failure gave none (an
+   *  allocation failure, a hook that gave no reason). */
+  const char * reason;
+} GRCORE_SnapshotFailure;
+
+/**
+ * @brief The failure record of the last ::grcore_context_snapshot or
+ *   ::grcore_context_restore on this context.
+ *
+ * A call refused before it looked at the context (a NULL argument, a
+ * non-owner) does not change the record.
+ *
+ * @param context The context. The caller must own it.
+ * @param out_failure Receives the record.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for a NULL argument or a
+ *   non-owner.
+ */
+GRCORE_API GRCORE_Result grcore_context_snapshot_failure(
+    const GRCORE_Context * context, GRCORE_SnapshotFailure * out_failure);
+
 
 /**
  * @brief What the host supplies to a restore. Define it with
@@ -225,6 +285,43 @@ GRCORE_API size_t grcore_snapshot_size(const GRCORE_Snapshot * snapshot);
 /** @brief Whether the source context was paused; false for NULL. */
 GRCORE_API bool grcore_snapshot_was_paused(const GRCORE_Snapshot * snapshot);
 
+/** @brief The fuel the source had used, which a restore goes on from; zero for
+ *   NULL. */
+GRCORE_API uint64_t grcore_snapshot_fuel_used(const GRCORE_Snapshot * snapshot);
+
+/**
+ * @brief The snapshot's canonical bytes, to store or send.
+ *
+ * @param snapshot The snapshot.
+ * @param out_size Receives the length.
+ * @return The bytes, valid as long as the snapshot; NULL (and `out_size`
+ *   untouched) for a NULL argument.
+ */
+GRCORE_API const void * grcore_snapshot_bytes(
+    const GRCORE_Snapshot * snapshot, size_t * out_size);
+
+/**
+ * @brief Makes a snapshot from bytes ::grcore_snapshot_bytes gave, read as
+ *   hostile input.
+ *
+ * The bytes are copied, and the whole container is checked before the
+ * snapshot exists. The blobs' contents are checked by their keys at restore.
+ *
+ * @param bytes The bytes; may be NULL when `size` is zero.
+ * @param size Their length.
+ * @param allocator Allocates the snapshot; NULL means the default.
+ * @param out_snapshot Receives the snapshot with a count of one. Written only
+ *   on success.
+ * @param out_reason Receives a static description of a refusal, or NULL; may
+ *   be NULL.
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for a NULL argument;
+ *   ::GRCORE_ERR_CORRUPT, ::GRCORE_ERR_UNSUPPORTED or ::GRCORE_ERR_LIMIT as
+ *   the file comment says; ::GRCORE_ERR_OOM for an allocation failure.
+ */
+GRCORE_API GRCORE_Result grcore_snapshot_from_bytes(const void * bytes,
+    size_t size, const GRCORE_Allocator * allocator,
+    GRCORE_Snapshot ** out_snapshot, const char ** out_reason);
+
 /** @brief How many blobs (keys with hooks) the snapshot holds. */
 GRCORE_API size_t grcore_snapshot_blob_count(const GRCORE_Snapshot * snapshot);
 
@@ -259,9 +356,21 @@ GRCORE_API GRCORE_Result grcore_snapshot_blob(const GRCORE_Snapshot * snapshot,
 GRCORE_API GRCORE_Result grcore_snapshot_writer_write(
     GRCORE_SnapshotWriter * writer, const void * data, size_t size);
 
-/** @brief Appends one 64-bit value (native byte order: the snapshot is not a file). */
+/** @brief Appends one 64-bit value, little-endian. */
 GRCORE_API GRCORE_Result grcore_snapshot_writer_u64(
     GRCORE_SnapshotWriter * writer, uint64_t value);
+
+/** @brief Appends one 32-bit value, little-endian. */
+GRCORE_API GRCORE_Result grcore_snapshot_writer_u32(
+    GRCORE_SnapshotWriter * writer, uint32_t value);
+
+
+/**
+ * @brief Gives the reason a hook is about to refuse the take with, for the
+ *   failure record. `reason` must be static. NULL `writer` is a no-op.
+ */
+GRCORE_API void grcore_snapshot_writer_refuse(
+    GRCORE_SnapshotWriter * writer, const char * reason);
 
 /** @brief Appends a length-prefixed string; NULL is written as the empty one. */
 GRCORE_API GRCORE_Result grcore_snapshot_writer_string(
@@ -299,11 +408,23 @@ GRCORE_API GRCORE_Result grcore_snapshot_reader_view(
 GRCORE_API GRCORE_Result grcore_snapshot_reader_u64(
     GRCORE_SnapshotReader * reader, uint64_t * out_value);
 
+/** @brief Reads one 32-bit value written by ::grcore_snapshot_writer_u32. */
+GRCORE_API GRCORE_Result grcore_snapshot_reader_u32(
+    GRCORE_SnapshotReader * reader, uint32_t * out_value);
+
+
+/**
+ * @brief Gives the reason a hook is about to fail the restore with, for the
+ *   failure record. `reason` must be static. NULL `reader` is a no-op.
+ */
+GRCORE_API void grcore_snapshot_reader_fail(
+    GRCORE_SnapshotReader * reader, const char * reason);
+
 /**
  * @brief Reads a string written by ::grcore_snapshot_writer_string.
  *
  * @param out_text Receives a NUL-terminated string valid as long as the
- *   snapshot.
+ *   snapshot; a string with a NUL inside it is corrupt.
  * @param out_length Receives the length; may be NULL.
  * @return As ::grcore_snapshot_reader_read.
  */

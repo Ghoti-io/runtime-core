@@ -13,7 +13,9 @@
 
 #include "test_helpers.h"
 
+#include <algorithm>
 #include <atomic>
+#include <functional>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -140,14 +142,14 @@ void toy_destroy(GRCORE_Context *, void * value) {
 
 #define TOY_KEY(var, nm)                                                    \
   const GRCORE_Key var = GRCORE_KEY_INIT(nm, GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,    \
-      toy_destroy, nullptr, toy_snapshot, toy_restore, toy_settle)
+      toy_destroy, nullptr, toy_snapshot, toy_restore, toy_settle, "test 1")
 TOY_KEY(kToyA, "toy-a");
 TOY_KEY(kToyB, "toy-b");
 TOY_KEY(kToyTwinOfA, "toy-a");
 
 /* A key that holds a value and takes no part in snapshots. */
 const GRCORE_Key kPlain = GRCORE_KEY_INIT("plain", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
-    nullptr, nullptr, nullptr, nullptr, nullptr);
+    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 /* A world with two toys registered, in the order a test gives. */
 struct ToyWorld {
@@ -373,13 +375,13 @@ TEST(Snapshot, AKeyThatRefusesRefusesTheWholeSnapshotAndLeavesNothingAllocated) 
 
 TEST(Snapshot, IncompleteHooksNullNamesManyCardinalityAndDuplicateNamesAreRefused) {
   static const GRCORE_Key only_snapshot = GRCORE_KEY_INIT("half", GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, nullptr, nullptr);
+      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, nullptr, nullptr, "test 1");
   static const GRCORE_Key no_settle = GRCORE_KEY_INIT("nosettle", GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, nullptr);
+      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, nullptr, "test 1");
   static const GRCORE_Key no_name = GRCORE_KEY_INIT(nullptr, GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle);
+      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle, "test 1");
   static const GRCORE_Key many = GRCORE_KEY_INIT("many", GRCORE_CARDINALITY_MANY,
-      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle);
+      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle, "test 1");
   for (const GRCORE_Key * k : {&only_snapshot, &no_settle, &no_name, &many}) {
     Toy t;
     RunWorld w;
@@ -425,7 +427,7 @@ TEST(Snapshot, ABlobWithNoKeyAndAKeyWithNoBlobAreBothRefusedBeforeAnyChange) {
     Toy e;
     ToyWorld w;
     static const GRCORE_Key extra = GRCORE_KEY_INIT("toy-extra", GRCORE_CARDINALITY_ONE,
-        GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle);
+        GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle, "test 1");
     e.context = w.w.ctx;
     ASSERT_EQ(grcore_context_register(w.w.ctx, &extra, &e), GRCORE_OK);
     EXPECT_EQ(grcore_context_restore(w.w.ctx, t.s, nullptr), GRCORE_ERR_INVALID);
@@ -545,14 +547,14 @@ GRCORE_Result guest_settle(
 }
 const GRCORE_Key kGuestKey = GRCORE_KEY_INIT("counting-guest", GRCORE_CARDINALITY_ONE,
     GRCORE_PHASE_NONE, nullptr, nullptr, guest_snapshot, guest_restore,
-    guest_settle);
+    guest_settle, "test 1");
 
 } // namespace
 
 /* The destination has a life of its own behind it: it spent fuel and paused on
- * it. design.md: a restored context's fuel used starts at zero and it reports
- * no pause keys, so neither may be what that life left. */
-TEST(Snapshot, ARestoreIntoAContextThatAlreadyRanReportsNoStaleKeysAndNoSpentFuel) {
+ * it. design.md: a restored context's fuel used is the source's (E-M7-2) and
+ * it reports no pause keys, so neither may be what that life left. */
+TEST(Snapshot, ARestoreIntoAContextThatAlreadyRanReportsNoStaleKeysAndTheSourcesFuel) {
   GuestHolder src_guest;
   src_guest.g.n = 200;
   RunWorld src(50);
@@ -582,8 +584,10 @@ TEST(Snapshot, ARestoreIntoAContextThatAlreadyRanReportsNoStaleKeysAndNoSpentFue
   env.entry = counting_entry;
   env.entry_state = &dst_guest.g;
   env.pause_file = kCountingPollFile;
+  ASSERT_NE(grcore_context_fuel_used(dst.ctx), grcore_snapshot_fuel_used(t.s))
+      << "the control: the destination's own life spent a different amount";
   ASSERT_EQ(grcore_context_restore(dst.ctx, t.s, &env), GRCORE_OK);
-  EXPECT_EQ(grcore_context_fuel_used(dst.ctx), 0u);
+  EXPECT_EQ(grcore_context_fuel_used(dst.ctx), grcore_snapshot_fuel_used(t.s));
   EXPECT_EQ(grcore_context_pause_key_count(dst.ctx), 0u);
 }
 
@@ -610,7 +614,10 @@ TEST(Snapshot, APausedContextRestoresPausedAndResumesToTheUninterruptedAnswer) {
   env.pause_file = kCountingPollFile;
   ASSERT_EQ(grcore_context_restore(dst.ctx, t.s, &env), GRCORE_OK);
   EXPECT_EQ(grcore_context_state(dst.ctx), GRCORE_CONTEXT_PAUSED);
-  EXPECT_EQ(grcore_context_fuel_used(dst.ctx), 0u) << "fuel used starts at zero";
+  ASSERT_GT(grcore_context_fuel_used(src.ctx), 0u) << "the control: the source spent some";
+  EXPECT_EQ(grcore_snapshot_fuel_used(t.s), grcore_context_fuel_used(src.ctx));
+  EXPECT_EQ(grcore_context_fuel_used(dst.ctx), grcore_context_fuel_used(src.ctx))
+      << "the fuel the source used goes on (E-M7-2)";
   GRCORE_Location where = grcore_context_pause_location(dst.ctx);
   EXPECT_STREQ(where.file, kCountingPollFile);
   EXPECT_EQ(where.line, grcore_context_pause_location(src.ctx).line);
@@ -708,7 +715,7 @@ TEST(Snapshot, AReaderThatRunsPastTheEndFailsAndStaysFailed) {
   };
   static const GRCORE_Key k = GRCORE_KEY_INIT("reads", GRCORE_CARDINALITY_ONE,
       GRCORE_PHASE_NONE, nullptr, nullptr, Reads::snapshot, Reads::restore,
-      Reads::settle);
+      Reads::settle, "test 1");
   int token = 0;
   RunWorld a;
   ASSERT_EQ(grcore_context_register(a.ctx, &k, &token), GRCORE_OK);
@@ -753,7 +760,7 @@ TEST(Snapshot, AStringMissingItsTerminatorIsCorruptNotARead) {
   };
   static const GRCORE_Key k = GRCORE_KEY_INIT("bad-string", GRCORE_CARDINALITY_ONE,
       GRCORE_PHASE_NONE, nullptr, nullptr, Bad::snapshot, Bad::restore,
-      Bad::settle);
+      Bad::settle, "test 1");
   int token = 0;
   RunWorld a, b;
   ASSERT_EQ(grcore_context_register(a.ctx, &k, &token), GRCORE_OK);
@@ -789,7 +796,7 @@ TEST(Snapshot, AWriterRefusesNullDataWithBytesAndTheBlobStaysWhole) {
     }
   };
   static const GRCORE_Key k = GRCORE_KEY_INIT("w", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
-      nullptr, nullptr, W::snapshot, W::restore, W::settle);
+      nullptr, nullptr, W::snapshot, W::restore, W::settle, "test 1");
   GRCORE_Result seen = GRCORE_OK;
   RunWorld a;
   ASSERT_EQ(grcore_context_register(a.ctx, &k, &seen), GRCORE_OK);
@@ -824,7 +831,7 @@ TEST(Snapshot, AWriterPastTheCapIsALimitErrorAndTheBlobStaysWhole) {
     }
   };
   static const GRCORE_Key k = GRCORE_KEY_INIT("cap", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
-      nullptr, nullptr, W::snapshot, W::restore, W::settle);
+      nullptr, nullptr, W::snapshot, W::restore, W::settle, "test 1");
   GRCORE_Result seen[3] = {GRCORE_OK, GRCORE_OK, GRCORE_OK};
   RunWorld a;
   ASSERT_EQ(grcore_context_register(a.ctx, &k, seen), GRCORE_OK);
@@ -844,7 +851,7 @@ TEST(Snapshot, ADestinationKeyWithHooksAndNoNameIsRefusedNotDereferenced) {
   Toy n;
   ToyWorld w;
   static const GRCORE_Key nameless = GRCORE_KEY_INIT(nullptr, GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle);
+      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle, "test 1");
   n.context = w.w.ctx;
   ASSERT_EQ(grcore_context_register(w.w.ctx, &nameless, &n), GRCORE_OK);
   EXPECT_EQ(grcore_context_restore(w.w.ctx, t.s, nullptr), GRCORE_ERR_INVALID);
@@ -995,7 +1002,7 @@ TEST(Snapshot, ANamelessHookedDestinationKeyIsRefusedNotDereferenced) {
   Taken t;
   ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
   static const GRCORE_Key nameless = GRCORE_KEY_INIT(nullptr, GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle);
+      GRCORE_PHASE_NONE, nullptr, nullptr, toy_snapshot, toy_restore, toy_settle, "test 1");
   Toy n;
   ToyWorld dst;
   n.context = dst.w.ctx;
@@ -1028,7 +1035,7 @@ TEST(Snapshot, TheWriterRefusesAWriteOverTheCapAndOneThatWouldOverflowTheTotal) 
     }
   };
   static const GRCORE_Key k = GRCORE_KEY_INIT("cap", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
-      nullptr, nullptr, Cap::snapshot, Cap::restore, Cap::settle);
+      nullptr, nullptr, Cap::snapshot, Cap::restore, Cap::settle, "test 1");
   std::vector<GRCORE_Result> seen;
   RunWorld a;
   ASSERT_EQ(grcore_context_register(a.ctx, &k, &seen), GRCORE_OK);
@@ -1039,6 +1046,612 @@ TEST(Snapshot, TheWriterRefusesAWriteOverTheCapAndOneThatWouldOverflowTheTotal) 
   EXPECT_EQ(seen[1], GRCORE_OK);
   EXPECT_EQ(seen[2], GRCORE_ERR_LIMIT);
   EXPECT_EQ(grcore_snapshot_size(t.s), 1u);
+}
+
+/* ---- the byte form (RC-17, RC-46) -------------------------------------- */
+
+namespace {
+
+std::vector<unsigned char> bytes_of(const GRCORE_Snapshot * s) {
+  size_t size = 0;
+  const void * p = grcore_snapshot_bytes(s, &size);
+  EXPECT_NE(p, nullptr);
+  const auto * b = static_cast<const unsigned char *>(p);
+  return std::vector<unsigned char>(b, b + size);
+}
+
+GRCORE_Result from(const std::vector<unsigned char> & b, GRCORE_Snapshot ** out,
+    const char ** reason = nullptr, const GRCORE_Allocator * a = nullptr) {
+  return grcore_snapshot_from_bytes(b.data(), b.size(), a, out, reason);
+}
+
+/* Where each part of the container starts, found by reading it as the format
+ * says, so a test can change one field and know which. */
+struct Layout {
+  size_t kind = 8, version = 10, producer = 12, build = 0, core = 0, count = 0,
+         first_blob = 0;
+  explicit Layout(const std::vector<unsigned char> & b) {
+    build = producer + 1 + b[producer];
+    core = build + 1 + b[build];
+    count = core + 45;
+    first_blob = count + 4;
+  }
+};
+
+/* A second engine's key: a test-only engine with its own build identity. */
+struct EngineTwo {
+  std::vector<uint64_t> values;
+  const char * refuse = nullptr;
+  int applied = 0;
+  int restore_calls = 0; // every call, CHECK included
+};
+
+GRCORE_Result two_snapshot(GRCORE_Context *, void * v, GRCORE_SnapshotWriter * w) {
+  auto * e = static_cast<EngineTwo *>(v);
+  if (e->refuse != nullptr) {
+    grcore_snapshot_writer_refuse(w, e->refuse);
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_Result r = grcore_snapshot_writer_u32(w, static_cast<uint32_t>(e->values.size()));
+  for (size_t i = 0; r == GRCORE_OK && i < e->values.size(); i++) {
+    r = grcore_snapshot_writer_u64(w, e->values[i]);
+  }
+  return r;
+}
+
+GRCORE_Result two_restore(GRCORE_Context *, void * v, GRCORE_SnapshotReader * r,
+    void *, GRCORE_RestoreMode mode) {
+  auto * e = static_cast<EngineTwo *>(v);
+  e->restore_calls++;
+  uint32_t n = 0;
+  GRCORE_Result res = grcore_snapshot_reader_u32(r, &n);
+  if (res == GRCORE_OK && n > grcore_snapshot_reader_remaining(r) / 8) {
+    grcore_snapshot_reader_fail(r, "more values than the blob holds");
+    res = GRCORE_ERR_CORRUPT;
+  }
+  std::vector<uint64_t> values(res == GRCORE_OK ? n : 0);
+  for (uint32_t i = 0; res == GRCORE_OK && i < n; i++) {
+    res = grcore_snapshot_reader_u64(r, &values[i]);
+  }
+  if (res == GRCORE_OK && grcore_snapshot_reader_remaining(r) != 0) {
+    grcore_snapshot_reader_fail(r, "bytes after the values");
+    res = GRCORE_ERR_CORRUPT;
+  }
+  if (res != GRCORE_OK || mode == GRCORE_RESTORE_CHECK) {
+    return res;
+  }
+  e->values = values;
+  e->applied++;
+  return GRCORE_OK;
+}
+
+GRCORE_Result two_settle(GRCORE_Context *, void * v, void *, GRCORE_SettleMode mode) {
+  if (mode == GRCORE_SETTLE_ABANDON) {
+    static_cast<EngineTwo *>(v)->values.clear();
+  }
+  return GRCORE_OK;
+}
+
+const GRCORE_Key kEngineTwo = GRCORE_KEY_INIT("engine-two", GRCORE_CARDINALITY_ONE,
+    GRCORE_PHASE_NONE, nullptr, nullptr, two_snapshot, two_restore, two_settle,
+    "engine-two build 1");
+/* The same engine, as another build of it would define its key. */
+const GRCORE_Key kEngineTwoBuild2 = GRCORE_KEY_INIT("engine-two", GRCORE_CARDINALITY_ONE,
+    GRCORE_PHASE_NONE, nullptr, nullptr, two_snapshot, two_restore, two_settle,
+    "engine-two build 2");
+
+GRCORE_SnapshotFailure failure_of(GRCORE_Context * c) {
+  GRCORE_SnapshotFailure f = {};
+  EXPECT_EQ(grcore_context_snapshot_failure(c, &f), GRCORE_OK);
+  return f;
+}
+
+bool holds_word(const std::vector<unsigned char> & b, uint64_t word) {
+  for (size_t i = 0; i + 8 <= b.size(); i++) {
+    if (get_le(b.data() + i, 8) == word) {
+      return true;
+    }
+    uint64_t native;
+    std::memcpy(&native, b.data() + i, 8);
+    if (native == word) {
+      return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+TEST(SnapshotBytes, ARoundTripThroughBytesRestoresAndTakesAgainToTheSameBytes) {
+  ToyWorld src;
+  src.fill();
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  std::vector<unsigned char> bytes = bytes_of(t.s);
+  Taken read;
+  ASSERT_EQ(from(bytes, &read.s), GRCORE_OK);
+  EXPECT_EQ(bytes_of(read.s), bytes);
+  EXPECT_EQ(grcore_snapshot_blob_count(read.s), 2u);
+  EXPECT_EQ(grcore_snapshot_size(read.s), grcore_snapshot_size(t.s));
+
+  ToyWorld dst;
+  ASSERT_EQ(grcore_context_restore(dst.w.ctx, read.s, nullptr), GRCORE_OK);
+  EXPECT_EQ(dst.a.values, src.a.values);
+  EXPECT_EQ(dst.a.tag, "alpha");
+  EXPECT_EQ(dst.b.values, src.b.values);
+  Taken again;
+  ASSERT_EQ(grcore_context_snapshot(dst.w.ctx, nullptr, &again.s), GRCORE_OK);
+  EXPECT_EQ(bytes_of(again.s), bytes) << "the form is canonical: the same state, the same bytes";
+}
+
+TEST(SnapshotBytes, ThePrefixCoreSectionAndBlobsAreLittleEndianAtTheirPlaces) {
+  RunWorld w(UINT64_C(0x1122334455667788), UINT64_C(0x0000A1A2A3A4A5A6),
+      GRCORE_DEFAULT_MEMORY_RESERVE, 0x313233, 0x414243);
+  Toy a;
+  a.name = "a";
+  a.context = w.ctx;
+  a.values = {UINT64_C(0x0807060504030201)};
+  a.tag = "t";
+  ASSERT_EQ(grcore_context_register(w.ctx, &kToyA, &a), GRCORE_OK);
+  grcore_context_charge_fuel(w.ctx, UINT64_C(0x0102030405));
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(w.ctx, nullptr, &t.s), GRCORE_OK);
+  std::vector<unsigned char> b = bytes_of(t.s);
+  Layout at(b);
+  ASSERT_GE(b.size(), at.first_blob);
+  EXPECT_EQ(std::memcmp(b.data(), "GRCSNAP\1", 8), 0);
+  EXPECT_EQ(get_le(b.data() + at.kind, 2), 1u);
+  EXPECT_EQ(get_le(b.data() + at.version, 2), 1u);
+  std::string producer(reinterpret_cast<const char *>(b.data() + at.producer + 1), b[at.producer]);
+  EXPECT_EQ(producer.rfind("ghoti.io runtime-core ", 0), 0u) << producer;
+  EXPECT_EQ(b[at.build], 64u) << "a SHA-256 in hex";
+  EXPECT_EQ(b[at.core], 0u) << "parked: no flag";
+  EXPECT_EQ(get_le(b.data() + at.core + 1, 4), 0u);
+  EXPECT_EQ(get_le(b.data() + at.core + 5, 8), UINT64_C(0x0102030405)) << "fuel used";
+  EXPECT_EQ(get_le(b.data() + at.core + 13, 8), UINT64_C(0x1122334455667788)) << "fuel limit";
+  EXPECT_EQ(get_le(b.data() + at.core + 21, 8), UINT64_C(0x0000A1A2A3A4A5A6)) << "memory limit";
+  EXPECT_EQ(get_le(b.data() + at.core + 29, 8), 0x313233u) << "guest depth limit";
+  EXPECT_EQ(get_le(b.data() + at.core + 37, 8), 0x414243u) << "native depth limit";
+  EXPECT_EQ(get_le(b.data() + at.count, 4), 1u);
+  size_t p = at.first_blob;
+  EXPECT_EQ(get_le(b.data() + p, 2), 5u);
+  EXPECT_EQ(std::memcmp(b.data() + p + 2, "toy-a", 5), 0);
+  EXPECT_EQ(b[p + 7], 6u) << "the key's identity, \"test 1\"";
+  EXPECT_EQ(std::memcmp(b.data() + p + 8, "test 1", 6), 0);
+  p += 6;
+  // count u64 | value u64 | string length u64 | "t\0"
+  EXPECT_EQ(get_le(b.data() + p + 8, 8), 8u + 8u + 8u + 2u);
+  EXPECT_EQ(get_le(b.data() + p + 16, 8), 1u);
+  EXPECT_EQ(get_le(b.data() + p + 24, 8), UINT64_C(0x0807060504030201));
+  EXPECT_EQ(p + 16 + 26, b.size()) << "nothing after the last blob";
+  EXPECT_EQ(grcore_snapshot_fuel_used(t.s), UINT64_C(0x0102030405));
+}
+
+TEST(SnapshotBytes, EveryTruncationIsCorruptAndAByteMoreIsToo) {
+  ToyWorld src;
+  src.fill();
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  std::vector<unsigned char> b = bytes_of(t.s);
+  for (size_t n = 0; n < b.size(); n++) {
+    std::vector<unsigned char> cut(b.begin(), b.begin() + static_cast<std::ptrdiff_t>(n));
+    GRCORE_Snapshot * s = nullptr;
+    const char * reason = nullptr;
+    ASSERT_EQ(from(cut, &s, &reason), GRCORE_ERR_CORRUPT) << n;
+    EXPECT_EQ(s, nullptr);
+    EXPECT_NE(reason, nullptr) << n;
+  }
+  b.push_back(0);
+  GRCORE_Snapshot * s = nullptr;
+  const char * reason = nullptr;
+  EXPECT_EQ(from(b, &s, &reason), GRCORE_ERR_CORRUPT);
+  EXPECT_STREQ(reason, "bytes after the last blob");
+}
+
+TEST(SnapshotBytes, AnotherKindVersionProducerOrBuildIsUnsupportedNotCorrupt) {
+  ToyWorld src;
+  src.fill();
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  const std::vector<unsigned char> good = bytes_of(t.s);
+  Layout at(good);
+  struct Case {
+    const char * what;
+    std::function<void(std::vector<unsigned char> &)> change;
+    GRCORE_Result want;
+    const char * reason;
+  };
+  std::vector<Case> cases = {
+      {"kind 2", [&](auto & b) { put_le(b.data() + at.kind, 2, 2); }, GRCORE_ERR_UNSUPPORTED,
+          "another kind of container"},
+      {"version 2", [&](auto & b) { put_le(b.data() + at.version, 2, 2); },
+          GRCORE_ERR_UNSUPPORTED, "a later format version"},
+      {"version 0", [&](auto & b) { put_le(b.data() + at.version, 0, 2); }, GRCORE_ERR_CORRUPT,
+          "format version zero"},
+      {"producer", [&](auto & b) { b[at.producer + 1] ^= 0x20; }, GRCORE_ERR_UNSUPPORTED,
+          "another producer"},
+      {"build", [&](auto & b) { b[at.build + 1] ^= 0x01; }, GRCORE_ERR_UNSUPPORTED,
+          "another build of runtime-core"},
+      {"magic", [&](auto & b) { b[7] = 2; }, GRCORE_ERR_CORRUPT, "not a context snapshot"},
+      {"reserved flag", [&](auto & b) { b[at.core] = 2; }, GRCORE_ERR_CORRUPT,
+          "a malformed core section"},
+      {"a line while parked", [&](auto & b) { put_le(b.data() + at.core + 1, 7, 4); },
+          GRCORE_ERR_CORRUPT, "a malformed core section"},
+      {"a line past int", [&](auto & b) {
+         b[at.core] = 1;
+         put_le(b.data() + at.core + 1, UINT64_C(0x80000000), 4);
+       },
+          GRCORE_ERR_CORRUPT, "a malformed core section"},
+      {"too many blobs", [&](auto & b) { put_le(b.data() + at.count, GRCORE_SNAPSHOT_MAX_BLOBS + 1, 4); },
+          GRCORE_ERR_LIMIT, "more blobs than a snapshot holds"},
+      {"a count past the end", [&](auto & b) { put_le(b.data() + at.count, 1000, 4); },
+          GRCORE_ERR_CORRUPT, "a blob count past the end"},
+      {"a nameless blob", [&](auto & b) { put_le(b.data() + at.first_blob, 0, 2); },
+          GRCORE_ERR_CORRUPT, "a blob with no name"},
+      {"a NUL in a name", [&](auto & b) { b[at.first_blob + 3] = 0; }, GRCORE_ERR_CORRUPT,
+          "a NUL in a blob's name"},
+      {"a data length past the end", [&](auto & b) {
+         put_le(b.data() + at.first_blob + 2 + 5 + 1 + 6, UINT64_C(1) << 40, 8);
+       },
+          GRCORE_ERR_CORRUPT, "a blob longer than the bytes"},
+  };
+  for (const Case & c : cases) {
+    std::vector<unsigned char> b = good;
+    c.change(b);
+    GRCORE_Snapshot * s = nullptr;
+    const char * reason = nullptr;
+    EXPECT_EQ(from(b, &s, &reason), c.want) << c.what;
+    EXPECT_EQ(s, nullptr) << c.what;
+    EXPECT_STREQ(reason, c.reason) << c.what;
+  }
+  // Two blobs of one name: "toy-b" made "toy-a", the same length.
+  std::vector<unsigned char> b = good;
+  // name length, "toy-a", identity length, "test 1", data length, data
+  size_t length_at = at.first_blob + 2 + 5 + 1 + 6;
+  size_t second = length_at + 8 + get_le(b.data() + length_at, 8);
+  ASSERT_EQ(std::memcmp(b.data() + second + 2, "toy-b", 5), 0);
+  b[second + 6] = 'a';
+  GRCORE_Snapshot * s = nullptr;
+  const char * reason = nullptr;
+  EXPECT_EQ(from(b, &s, &reason), GRCORE_ERR_CORRUPT);
+  EXPECT_STREQ(reason, "two blobs of one name");
+  // The control: the unchanged bytes read.
+  ASSERT_EQ(from(good, &s, &reason), GRCORE_OK);
+  EXPECT_EQ(reason, nullptr);
+  grcore_snapshot_release(s);
+}
+
+TEST(SnapshotBytes, EveryByteChangedIsRefusedOrRestoresAndARefusalChangesNothing) {
+  ToyWorld src;
+  src.fill();
+  EngineTwo two;
+  two.values = {5, 6, 7};
+  ASSERT_EQ(grcore_context_register(src.w.ctx, &kEngineTwo, &two), GRCORE_OK);
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  const std::vector<unsigned char> good = bytes_of(t.s);
+  size_t read = 0, restored = 0;
+  for (size_t i = 0; i < good.size(); i++) {
+    for (unsigned char mask : {0x01, 0x80, 0xFF}) {
+      std::vector<unsigned char> b = good;
+      b[i] ^= mask;
+      GRCORE_Snapshot * s = nullptr;
+      GRCORE_Result r = from(b, &s);
+      ASSERT_TRUE(r == GRCORE_OK || r == GRCORE_ERR_CORRUPT || r == GRCORE_ERR_UNSUPPORTED ||
+          r == GRCORE_ERR_LIMIT) << i << " " << r;
+      if (r != GRCORE_OK) {
+        continue;
+      }
+      read++;
+      ToyWorld dst;
+      EngineTwo d;
+      ASSERT_EQ(grcore_context_register(dst.w.ctx, &kEngineTwo, &d), GRCORE_OK);
+      GRCORE_Result rr = grcore_context_restore(dst.w.ctx, s, nullptr);
+      grcore_snapshot_release(s);
+      if (rr == GRCORE_OK) {
+        restored++;
+        continue;
+      }
+      EXPECT_TRUE(rr == GRCORE_ERR_CORRUPT || rr == GRCORE_ERR_UNSUPPORTED ||
+          rr == GRCORE_ERR_INVALID) << i << " " << rr;
+      EXPECT_TRUE(dst.a.values.empty() && dst.b.values.empty() && d.values.empty()) << i;
+      EXPECT_NE(failure_of(dst.w.ctx).result, GRCORE_OK);
+    }
+  }
+  EXPECT_GT(read, 0u) << "the control: some changes land in data a reader accepts";
+  EXPECT_GT(restored, 0u);
+}
+
+TEST(SnapshotBytes, AnotherBuildsBlobIsUnsupportedNamingItsKeyAndChangesNothing) {
+  RunWorld src;
+  EngineTwo two;
+  two.values = {1, 2};
+  ASSERT_EQ(grcore_context_register(src.ctx, &kEngineTwo, &two), GRCORE_OK);
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.ctx, nullptr, &t.s), GRCORE_OK);
+  Taken read;
+  ASSERT_EQ(from(bytes_of(t.s), &read.s), GRCORE_OK);
+
+  // The destination is another build of the same engine: its key has the
+  // same name and another identity. Core refuses before any hook runs.
+  RunWorld dst;
+  EngineTwo other;
+  ASSERT_EQ(grcore_context_register(dst.ctx, &kEngineTwoBuild2, &other), GRCORE_OK);
+  EXPECT_EQ(grcore_context_restore(dst.ctx, read.s, nullptr), GRCORE_ERR_UNSUPPORTED);
+  GRCORE_SnapshotFailure f = failure_of(dst.ctx);
+  EXPECT_EQ(f.result, GRCORE_ERR_UNSUPPORTED);
+  EXPECT_STREQ(f.key, "engine-two");
+  EXPECT_STREQ(f.reason, "a blob written by another build of its key");
+  EXPECT_EQ(other.restore_calls, 0) << "no hook reads another build's blob";
+  EXPECT_TRUE(other.values.empty());
+
+  // The control: the same build restores, and the record is cleared.
+  RunWorld same;
+  EngineTwo again;
+  ASSERT_EQ(grcore_context_register(same.ctx, &kEngineTwo, &again), GRCORE_OK);
+  ASSERT_EQ(grcore_context_restore(same.ctx, read.s, nullptr), GRCORE_OK);
+  EXPECT_EQ(again.values, two.values);
+  EXPECT_EQ(failure_of(same.ctx).result, GRCORE_OK);
+  EXPECT_EQ(failure_of(same.ctx).key, nullptr);
+
+  // The blob carries the key's identity, not one a hook chose.
+  std::vector<unsigned char> b = bytes_of(t.s);
+  const std::string id = "engine-two build 1";
+  EXPECT_NE(std::search(b.begin(), b.end(), id.begin(), id.end()), b.end());
+}
+
+TEST(SnapshotBytes, ARestoreThatSucceedsClearsTheRecordAFailedOneLeftOnTheSameContext) {
+  RunWorld src;
+  EngineTwo two;
+  two.values = {7, 8};
+  ASSERT_EQ(grcore_context_register(src.ctx, &kEngineTwo, &two), GRCORE_OK);
+  Taken good;
+  ASSERT_EQ(grcore_context_snapshot(src.ctx, nullptr, &good.s), GRCORE_OK);
+  // The blob's data is its value count and the values, so it ends the bytes.
+  std::vector<unsigned char> b = bytes_of(good.s);
+  size_t count_at = b.size() - (4 + 8 * two.values.size());
+  ASSERT_EQ(get_le(b.data() + count_at, 4), two.values.size());
+  put_le(b.data() + count_at, two.values.size() + 1, 4);
+  Taken bad;
+  ASSERT_EQ(from(b, &bad.s), GRCORE_OK) << "the container is sound; the key's data is not";
+
+  RunWorld dst;
+  EngineTwo d;
+  ASSERT_EQ(grcore_context_register(dst.ctx, &kEngineTwo, &d), GRCORE_OK);
+  EXPECT_EQ(grcore_context_restore(dst.ctx, bad.s, nullptr), GRCORE_ERR_CORRUPT);
+  EXPECT_STREQ(failure_of(dst.ctx).key, "engine-two");
+  EXPECT_STREQ(failure_of(dst.ctx).reason, "more values than the blob holds");
+  ASSERT_EQ(grcore_context_restore(dst.ctx, good.s, nullptr), GRCORE_OK)
+      << "a refused restore left the destination as it was";
+  EXPECT_EQ(d.values, two.values);
+  EXPECT_EQ(failure_of(dst.ctx).result, GRCORE_OK);
+  EXPECT_EQ(failure_of(dst.ctx).key, nullptr);
+  EXPECT_EQ(failure_of(dst.ctx).reason, nullptr);
+}
+
+TEST(SnapshotBytes, ASecondEnginesKeyThatRefusesTheTakeIsNamedInTheFailureRecord) {
+  ToyWorld src;
+  EngineTwo two;
+  two.refuse = "an opaque host frame";
+  ASSERT_EQ(grcore_context_register(src.w.ctx, &kEngineTwo, &two), GRCORE_OK);
+  TrackingAllocator a;
+  GRCORE_Snapshot * out = nullptr;
+  EXPECT_EQ(grcore_context_snapshot(src.w.ctx, &a.vtable, &out), GRCORE_ERR_INVALID);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_EQ(a.live, 0) << "the partial snapshot is freed";
+  GRCORE_SnapshotFailure f = failure_of(src.w.ctx);
+  EXPECT_EQ(f.result, GRCORE_ERR_INVALID);
+  EXPECT_STREQ(f.key, "engine-two");
+  EXPECT_STREQ(f.reason, "an opaque host frame");
+  two.refuse = nullptr;
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  EXPECT_EQ(failure_of(src.w.ctx).result, GRCORE_OK) << "a take that succeeds clears it";
+  EXPECT_EQ(failure_of(src.w.ctx).reason, nullptr);
+}
+
+TEST(SnapshotBytes, ARefusalOfTheCoresOwnNamesNoKeyAndGivesAReason) {
+  ToyWorld w;
+  uint64_t id = 0;
+  ASSERT_EQ(grcore_context_fuel_scope_open(w.w.ctx, 100, GRCORE_SCOPE_POLICY_UNWIND, &id),
+      GRCORE_OK);
+  GRCORE_Snapshot * out = nullptr;
+  EXPECT_EQ(grcore_context_snapshot(w.w.ctx, nullptr, &out), GRCORE_ERR_INVALID);
+  GRCORE_SnapshotFailure f = failure_of(w.w.ctx);
+  EXPECT_EQ(f.result, GRCORE_ERR_INVALID);
+  EXPECT_EQ(f.key, nullptr);
+  EXPECT_STREQ(f.reason, "a budget scope or nested activation is open");
+  ASSERT_EQ(grcore_context_fuel_scope_close(w.w.ctx, id), GRCORE_OK);
+
+  // A restore's mismatch is named too: a destination key with no blob.
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(w.w.ctx, nullptr, &t.s), GRCORE_OK);
+  ToyWorld dst;
+  EngineTwo extra;
+  ASSERT_EQ(grcore_context_register(dst.w.ctx, &kEngineTwo, &extra), GRCORE_OK);
+  EXPECT_EQ(grcore_context_restore(dst.w.ctx, t.s, nullptr), GRCORE_ERR_INVALID);
+  EXPECT_STREQ(failure_of(dst.w.ctx).reason, "a destination key with no blob");
+}
+
+TEST(SnapshotBytes, TheFailureRecordIsTheOwnersAndAnArgumentRefusalLeavesIt) {
+  ToyWorld w;
+  GRCORE_SnapshotFailure f;
+  EXPECT_EQ(grcore_context_snapshot_failure(nullptr, &f), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_snapshot_failure(w.w.ctx, nullptr), GRCORE_ERR_INVALID);
+  EngineTwo two;
+  two.refuse = "refused";
+  ASSERT_EQ(grcore_context_register(w.w.ctx, &kEngineTwo, &two), GRCORE_OK);
+  GRCORE_Snapshot * out = nullptr;
+  ASSERT_EQ(grcore_context_snapshot(w.w.ctx, nullptr, &out), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_snapshot(w.w.ctx, nullptr, nullptr), GRCORE_ERR_INVALID);
+  EXPECT_STREQ(failure_of(w.w.ctx).reason, "refused") << "a NULL argument changes nothing";
+  GRCORE_Result off = GRCORE_OK;
+  std::thread([&] { off = grcore_context_snapshot_failure(w.w.ctx, &f); }).join();
+  EXPECT_EQ(off, GRCORE_ERR_INVALID);
+}
+
+TEST(SnapshotBytes, FromBytesChecksItsArgumentsAndEveryAllocationFailureLeaksNothing) {
+  GRCORE_Snapshot * s = nullptr;
+  EXPECT_EQ(grcore_snapshot_from_bytes(nullptr, 4, nullptr, &s, nullptr), GRCORE_ERR_INVALID);
+  unsigned char one = 0;
+  EXPECT_EQ(grcore_snapshot_from_bytes(&one, 1, nullptr, nullptr, nullptr), GRCORE_ERR_INVALID);
+  const char * reason = nullptr;
+  EXPECT_EQ(grcore_snapshot_from_bytes(nullptr, 0, nullptr, &s, &reason), GRCORE_ERR_CORRUPT);
+  EXPECT_EQ(s, nullptr);
+  size_t size = 1;
+  EXPECT_EQ(grcore_snapshot_bytes(nullptr, &size), nullptr);
+  EXPECT_EQ(size, 1u);
+
+  ToyWorld src;
+  src.fill();
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  std::vector<unsigned char> b = bytes_of(t.s);
+  bool reached = false;
+  for (long n = 1; !reached; n++) {
+    ASSERT_LT(n, 100);
+    TrackingAllocator a;
+    a.fail_at = n;
+    GRCORE_Snapshot * out = nullptr;
+    GRCORE_Result r = from(b, &out, nullptr, &a.vtable);
+    if (r == GRCORE_OK) {
+      reached = true;
+      grcore_snapshot_release(out);
+    } else {
+      EXPECT_EQ(r, GRCORE_ERR_OOM) << n;
+      EXPECT_EQ(out, nullptr);
+    }
+    EXPECT_EQ(a.live, 0) << n;
+  }
+  // And a take: each of its allocations refused in turn.
+  reached = false;
+  for (long n = 1; !reached; n++) {
+    ASSERT_LT(n, 100);
+    TrackingAllocator a;
+    a.fail_at = n;
+    GRCORE_Snapshot * out = nullptr;
+    GRCORE_Result r = grcore_context_snapshot(src.w.ctx, &a.vtable, &out);
+    if (r == GRCORE_OK) {
+      reached = true;
+      EXPECT_EQ(bytes_of(out), b);
+      grcore_snapshot_release(out);
+    } else {
+      EXPECT_EQ(r, GRCORE_ERR_OOM) << n;
+      EXPECT_EQ(failure_of(src.w.ctx).result, GRCORE_ERR_OOM);
+    }
+    EXPECT_EQ(a.live, 0) << n;
+  }
+}
+
+TEST(SnapshotBytes, TheBytesHoldNoAddressAndAPlantedOneIsSeen) {
+  ToyWorld src;
+  src.fill();
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &t.s), GRCORE_OK);
+  std::vector<unsigned char> b = bytes_of(t.s);
+  const std::vector<uint64_t> addresses = {
+      reinterpret_cast<uintptr_t>(src.w.ctx), reinterpret_cast<uintptr_t>(src.w.group),
+      reinterpret_cast<uintptr_t>(&src.a), reinterpret_cast<uintptr_t>(&src.b),
+      reinterpret_cast<uintptr_t>(t.s), reinterpret_cast<uintptr_t>(&kToyA)};
+  for (uint64_t address : addresses) {
+    EXPECT_FALSE(holds_word(b, address)) << std::hex << address;
+  }
+  // The control: a key that writes an address is caught by the same scan.
+  ToyWorld planted;
+  planted.a.values = {reinterpret_cast<uintptr_t>(planted.w.ctx)};
+  Taken p;
+  ASSERT_EQ(grcore_context_snapshot(planted.w.ctx, nullptr, &p.s), GRCORE_OK);
+  EXPECT_TRUE(holds_word(bytes_of(p.s), reinterpret_cast<uintptr_t>(planted.w.ctx)));
+}
+
+TEST(SnapshotBytes, AKeyThatIsSnapshotStateWithoutHooksRefusesTheTakeAndARestoreNamingIt) {
+  // An engine's key that says its state belongs in a snapshot and has no
+  // hooks to write it: the take, and a restore into such a context, refuse.
+  static const GRCORE_Key kHookless = GRCORE_KEY_INIT("engine-three", GRCORE_CARDINALITY_ONE,
+      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, "engine-three build 1");
+  // The control: a host's key, with no identity, is left out as ever.
+  static const GRCORE_Key kHostKey = GRCORE_KEY_INIT("host-three", GRCORE_CARDINALITY_ONE,
+      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+  int state = 0;
+  {
+    ToyWorld host;
+    host.fill();
+    ASSERT_EQ(grcore_context_register(host.w.ctx, &kHostKey, &state), GRCORE_OK);
+    Taken t;
+    ASSERT_EQ(grcore_context_snapshot(host.w.ctx, nullptr, &t.s), GRCORE_OK);
+    EXPECT_EQ(grcore_snapshot_blob_count(t.s), 2u);
+  }
+  ToyWorld src;
+  src.fill();
+  ASSERT_EQ(grcore_context_register(src.w.ctx, &kHookless, &state), GRCORE_OK);
+  GRCORE_Snapshot * out = nullptr;
+  EXPECT_EQ(grcore_context_snapshot(src.w.ctx, nullptr, &out), GRCORE_ERR_INVALID);
+  EXPECT_EQ(out, nullptr);
+  GRCORE_SnapshotFailure f = failure_of(src.w.ctx);
+  EXPECT_EQ(f.result, GRCORE_ERR_INVALID);
+  EXPECT_STREQ(f.key, "engine-three");
+  EXPECT_STREQ(f.reason, "a key whose state a snapshot needs has no snapshot hooks");
+
+  ToyWorld plain;
+  plain.fill();
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(plain.w.ctx, nullptr, &t.s), GRCORE_OK);
+  {
+    ToyWorld dst;
+    ASSERT_EQ(grcore_context_register(dst.w.ctx, &kHostKey, &state), GRCORE_OK);
+    ASSERT_EQ(grcore_context_restore(dst.w.ctx, t.s, nullptr), GRCORE_OK)
+        << "the control: a host key in the destination is fine";
+  }
+  ToyWorld dst;
+  ASSERT_EQ(grcore_context_register(dst.w.ctx, &kHookless, &state), GRCORE_OK);
+  EXPECT_EQ(grcore_context_restore(dst.w.ctx, t.s, nullptr), GRCORE_ERR_INVALID);
+  EXPECT_STREQ(failure_of(dst.w.ctx).key, "engine-three");
+  EXPECT_TRUE(dst.a.values.empty());
+}
+
+TEST(SnapshotBytes, AHookedKeyWithoutAnIdentityOrWithAnUnusableOneRefusesTheTake) {
+  static const std::string long_id(256, 'x');
+  const GRCORE_Key none = GRCORE_KEY_INIT("no-id", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
+      nullptr, nullptr, two_snapshot, two_restore, two_settle, nullptr);
+  const GRCORE_Key empty = GRCORE_KEY_INIT("empty-id", GRCORE_CARDINALITY_ONE,
+      GRCORE_PHASE_NONE, nullptr, nullptr, two_snapshot, two_restore, two_settle, "");
+  const GRCORE_Key too_long = GRCORE_KEY_INIT("long-id", GRCORE_CARDINALITY_ONE,
+      GRCORE_PHASE_NONE, nullptr, nullptr, two_snapshot, two_restore, two_settle,
+      long_id.c_str());
+  const std::string max_id(255, 'x');
+  const GRCORE_Key longest = GRCORE_KEY_INIT("longest-id", GRCORE_CARDINALITY_ONE,
+      GRCORE_PHASE_NONE, nullptr, nullptr, two_snapshot, two_restore, two_settle,
+      max_id.c_str());
+  for (const GRCORE_Key * k : {&none, &empty, &too_long}) {
+    RunWorld w;
+    EngineTwo e;
+    ASSERT_EQ(grcore_context_register(w.ctx, k, &e), GRCORE_OK);
+    GRCORE_Snapshot * out = nullptr;
+    EXPECT_EQ(grcore_context_snapshot(w.ctx, nullptr, &out), GRCORE_ERR_INVALID) << k->name;
+    EXPECT_STREQ(failure_of(w.ctx).key, k->name);
+    EXPECT_STREQ(failure_of(w.ctx).reason,
+        "a key whose hooks, name or identity a snapshot cannot hold");
+  }
+  // The control: 255 bytes fit, and the restore accepts what it wrote.
+  RunWorld w;
+  EngineTwo e;
+  ASSERT_EQ(grcore_context_register(w.ctx, &longest, &e), GRCORE_OK);
+  Taken t;
+  ASSERT_EQ(grcore_context_snapshot(w.ctx, nullptr, &t.s), GRCORE_OK);
+  RunWorld dst;
+  EngineTwo d;
+  ASSERT_EQ(grcore_context_register(dst.ctx, &longest, &d), GRCORE_OK);
+  EXPECT_EQ(grcore_context_restore(dst.ctx, t.s, nullptr), GRCORE_OK);
+  // A destination key of the blob's name without an identity refuses the
+  // restore.
+  const GRCORE_Key longest_none = GRCORE_KEY_INIT("longest-id", GRCORE_CARDINALITY_ONE,
+      GRCORE_PHASE_NONE, nullptr, nullptr, two_snapshot, two_restore, two_settle, nullptr);
+  RunWorld bad;
+  EngineTwo b;
+  ASSERT_EQ(grcore_context_register(bad.ctx, &longest_none, &b), GRCORE_OK);
+  EXPECT_EQ(grcore_context_restore(bad.ctx, t.s, nullptr), GRCORE_ERR_INVALID);
+  EXPECT_STREQ(failure_of(bad.ctx).reason, "a key whose hooks or identity are incomplete");
+  EXPECT_EQ(b.restore_calls, 0);
 }
 
 int main(int argc, char ** argv) {

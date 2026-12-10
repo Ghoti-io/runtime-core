@@ -258,7 +258,7 @@ void reader_destroy(GRCORE_Context *, void * value) {
       std::string(id.name) == "point";
 }
 const GRCORE_Key kReader = GRCORE_KEY_INIT("reader", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, reader_destroy, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_NONE, reader_destroy, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 } // namespace
 

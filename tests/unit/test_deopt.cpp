@@ -756,7 +756,7 @@ void releasing_destroy(GRCORE_Context * ctx, void * value) {
 }
 
 const GRCORE_Key kReleasingKey = GRCORE_KEY_INIT("test releasing reservation", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, releasing_destroy, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_NONE, releasing_destroy, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 } // namespace
 

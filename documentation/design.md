@@ -1924,19 +1924,85 @@ index, a host function is a name), is immutable once made, counts references
 with an atomic (retain relaxed, the release that reaches zero acquire-release,
 as `GRCORE_Code` does), keeps its own copy of the allocator it was made with
 (it is not the context's, since a snapshot may outlive the context), and may be
-restored any number of times, into contexts on any thread, concurrently. It is
-an in-memory object. A byte format or a file is **not done** (it is
-deferred); the blobs' contents are deliberately in native byte order and host sizes,
-and `reader_string` hands out pointers into the snapshot, because nothing here
-is parsed from outside the process.
+restored any number of times, into contexts on any thread, concurrently.
+
+**A snapshot is its bytes (RC-17, RC-46).** A take writes one canonical byte
+form, and every restore reads its blobs out of it, so the form a host stores
+is the form every restore in the test suite has been through. There is one
+form, not an in-memory form beside an encoding. `grcore_snapshot_bytes` lends
+the bytes out, and `grcore_snapshot_from_bytes` copies bytes from anywhere
+and checks the whole container before a snapshot exists. The layout is
+little-endian, with fixed-width fields, no padding and no host-sized field,
+so bytes written on one host load on another of either byte order or word
+size:
+
+    prefix  "GRCSNAP\1" | kind u16 (1) | version u16 (1) |
+            producer length u8 | producer | build identity length u8 | build identity
+    core    flags u8 (bit 0: paused) | pause line u32 | fuel used u64 |
+            fuel limit u64 | memory limit u64 | guest depth limit u64 | native depth limit u64
+    blobs   count u32; each: name length u16 | name | identity length u8 | identity |
+            data length u64 | data
+
+Nothing may follow the last blob. The prefix is the container floor every
+byte container in the stack begins with. A reader answers
+`GRCORE_ERR_CORRUPT` only for bytes that break the format they claim (a
+truncation, a length past the end, trailing bytes, a reserved flag bit, a
+nameless blob, a NUL in a name, two blobs of one name). It answers
+`GRCORE_ERR_UNSUPPORTED`, with a reason, for a well-formed container it
+cannot use (another kind, a later version, another producer, another build
+of this library), so a host can tell "rebuild the image" from "restore from
+backup". More blobs than `GRCORE_SNAPSHOT_MAX_BLOBS` is `GRCORE_ERR_LIMIT`.
+The build identity is a digest of this library's sources and flags, so until
+a decision says which containers a later build must read, a container is
+private to one build.
+
+**Every key says whether it is snapshot state, and who writes it (RC-46).**
+`GRCORE_Key` has a last member, `snapshot_identity`, normally the owning
+library's build identity. It is a property of the key and not of one take:
+a key's definition is compiled into one build of one library, so every blob
+it writes has the same writer. (What does vary at run time, such as an
+engine's feature set, belongs in that engine's own section.) A take writes
+the identity into the key's blob, and a restore compares each blob's
+identity with its destination key's before any hook runs. Another build's
+blob is refused as unsupported, naming the key, before a byte of it is
+trusted, and no hook can forget the check. A blob's contents are its key's,
+written with little-endian helpers (`writer_u64`, `writer_u32`), and read as
+hostile input: every count, length and index is checked before it is used.
+*Rejected:* the hook declaring the identity through the writer, and checking
+it through the reader. That asks every hook to remember a check that the
+core can make once, and it puts a static fact about the key into a per-call
+API.
+
+**The failure record.** A take or restore that fails leaves its result, the
+name of the key it came from (none for a refusal of the core's own) and a
+static reason in the context's failure record
+(`grcore_context_snapshot_failure`), so a refusal names what refused: a
+second engine's key, or the heap. A hook adds its own reason
+(`grcore_snapshot_writer_refuse`, `grcore_snapshot_reader_fail`). A call that
+succeeds clears it.
+
+**An engine's key cannot be left behind.** The same member says whether a
+key's state belongs in a snapshot. NULL means it does not: a host's or a
+tool's key, which the host registers again on the destination, as for a
+fresh run, and which must then have no hooks. Non-NULL means it does. With
+hooks, the key's blob carries it. Without hooks, the key's state cannot be
+in a snapshot, so a take of its context, and a restore into one, is refused
+and the failure record names the key: an engine's state is never silently
+dropped. A hooked key must have an identity. `GRCORE_KEY_INIT` takes the
+member positionally like every other, so each key's definition answers the
+question. *Rejected:* a default of "not snapshot state" for keys that leave
+the member out. That default is exactly how an engine's key would be left
+behind. *Rejected:* a call on the context that marks a key, since whether a
+key is snapshot state is a fact about the key and not about one context.
 
 **When one may be taken (AD-20).** By the owning thread only, with the context
 paused or parked outside `run`, with no fuel scope open and no nested
 activation; the guest stack's own hook adds "no activation record and no budget
 scope record". Every refusal is `ERR_INVALID` and
 changes nothing: the keys' shape is checked before anything is allocated (a key
-with `snapshot` but no `restore` or `settle`, no name, more than one
-registration or a name another hooked key has), and a hook that refuses frees the
+with `snapshot` but no `restore` or `settle`, no name, no identity, more than
+one registration or a name another hooked key has; a key with an identity and
+no hooks), and a hook that refuses frees the
 partial snapshot. Reading a running or at-poll context is never allowed, which
 is AD-20's rule for reading guest state and not a restriction added here.
 
@@ -1947,7 +2013,9 @@ hook, is what makes it atomic:
 
 1. The key set must be the snapshot's exactly: every blob has a destination key
    of its name, and the destination has no hooked key without a blob. (A key
-   without hooks is not part of any snapshot and the host registers it again.)
+   without hooks and without an identity is not part of any snapshot, and the
+   host registers it again.) Every blob's writer is its key's identity, or the
+   restore is unsupported, naming the key.
 2. **CHECK**: every key, in snapshot order, is asked whether the blob fits,
    and must change nothing. A mismatch (an engine table, a program, a heap
    codec, a root layout) is refused here, before any change.
@@ -1969,19 +2037,26 @@ registered first. The three modes of `settle` exist because a
 commit that can fail after another key has committed has nothing to roll back
 to: PREPARE is where it may fail, and COMMIT is final.
 
-**What the core itself captures.** Only whether the context was paused, and the
-line it paused at. Restoring a paused snapshot leaves the destination paused, so
+**What the core itself captures.** Whether the context was paused and the line
+it paused at, the fuel it had used, and its fuel, memory and depth limits. It
+never captures memory in use, which the destination's meter counts as the
+keys rebuild their state. A restore sets fuel used from the snapshot, so a
+deterministic run counts on as if it had not stopped, and a snapshot taken
+again after a restore is the same bytes. The limits are written as a record
+of the source and are not applied. Restoring a paused snapshot leaves the destination paused, so
 `grcore_resume` continues it, with the entry function and its state the host
 supplies in the restore environment (a function address cannot be in a
 snapshot); the pause location's file is borrowed from the host the same way.
 Not captured, supplied again as for a fresh run: the group, the options and
-budgets (fuel used starts at zero, the limits are the destination's), the page
+budgets (the limits are the destination's), the page
 provider and allocator, the request port, the keys that have no hooks, and the
-keys that paused it (a restored context reports none, and the fuel and unwind result its destination's last life left are cleared).
+keys that paused it (a restored context reports none, and the unwind result its destination's last life left is cleared).
 
 **The guest stack's snapshot hooks (A).** The stack's own key (`runtime-core.guest`)
 has hooks, so every engine's frames travel with a snapshot without the engine
-writing them. The blob is the engine table by name and the frames byte for byte.
+writing them. The blob is the engine table by name and the frames, each header
+written field by field and each slot as one little-endian word, never the
+struct's own bytes, whose order is the host's.
 Frames are position independent (links are offsets and a header's tag is a
 function of its own offset), so they land at the same offsets in the
 destination and every link stays true, and the poll identity in each header

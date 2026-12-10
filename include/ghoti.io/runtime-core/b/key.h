@@ -197,7 +197,7 @@ typedef enum {
  * A `size` larger than this header's struct is accepted: the key is from a
  * newer header, and members this core does not know are ignored, so each
  * future member must be one whose absence is a defined, safe degradation
- * (a hook not run), never a requirement.
+ * (a hook not run, a snapshot refused), never undefined behavior.
  *
  * Rejected alternatives (design.md has the argument): a trailing size or
  * version number (code built before it was added never wrote it, so it is
@@ -243,6 +243,25 @@ typedef struct GRCORE_Key {
   GRCORE_RestoreHook restore;
   /** Completes a restore across keys. See ::GRCORE_SettleHook. */
   GRCORE_SettleHook settle;
+  /**
+   * Whether this key's state belongs in a snapshot, and which build writes it
+   * (snapshot.h). It is static: a key's definition is compiled into one build
+   * of one library, so every blob the key writes has the same writer.
+   *
+   * - NULL: the key is not snapshot state. A host's own key, or a tool's: the
+   *   host registers it again on the destination. Such a key must have no
+   *   hooks, or a take is refused naming it.
+   * - Otherwise, at most 255 bytes, normally the owning library's build
+   *   identity: the key is snapshot state. With hooks, a take writes this into
+   *   the key's blob, and a restore refuses, as ::GRCORE_ERR_UNSUPPORTED and
+   *   before any of the key's hooks runs, a blob whose writer differs from the
+   *   destination key's. Without hooks, the key's state cannot be in a
+   *   snapshot, so a take of its context, and a restore into one, is refused
+   *   naming it: an engine's state is never silently left behind.
+   *
+   * Absent (and so NULL) in a key whose `size` ends before it.
+   */
+  const char * snapshot_identity;
 } GRCORE_Key;
 
 /**
@@ -255,7 +274,7 @@ typedef struct GRCORE_Key {
 
 /**
  * @brief The initialiser of a key: `GRCORE_KEY_INIT(name, cardinality, phase,
- *   destroy, poll, snapshot, restore, settle)`.
+ *   destroy, poll, snapshot, restore, settle, snapshot_identity)`.
  *
  * Expands to a braced initialiser that begins with `sizeof(GRCORE_Key)`, so
  * it is a constant expression in a static initialiser in C17 and C++20, and
@@ -265,7 +284,7 @@ typedef struct GRCORE_Key {
  * the next field added to this struct visible at each definition.
  * @code
  * static const GRCORE_Key my_key = GRCORE_KEY_INIT("my", GRCORE_CARDINALITY_ONE,
- *     GRCORE_PHASE_NONE, my_destroy, NULL, NULL, NULL, NULL);
+ *     GRCORE_PHASE_NONE, my_destroy, NULL, NULL, NULL, NULL, NULL);
  * @endcode
  * A definition written before `size` existed starts with a string where this
  * has a `size_t`, and does not compile; that is the intended break.

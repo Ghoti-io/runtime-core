@@ -10,9 +10,11 @@
 #include "test_helpers.h"
 
 #include "../../src/a/guest_internal.h"
+#include "../../src/b/context_internal.h"
 
 #include <cstring>
 #include <thread>
+#include <string>
 #include <vector>
 
 namespace {
@@ -968,7 +970,7 @@ TEST(StackSnapshot, ABlobThatIsNotAStackIsCorruptNotATrap) {
   };
   static const GRCORE_Key fake = GRCORE_KEY_INIT("runtime-core.guest", GRCORE_CARDINALITY_ONE,
       GRCORE_PHASE_NONE, nullptr, nullptr, Fake::snapshot, Fake::restore,
-      Fake::settle);
+      Fake::settle, grcore_build_identity());
   const uint64_t magic = 0x3230304B54534752ull;
   // magic, 2 engines named alpha and beta, 1 frame, top 8, used 48, then 48
   // bytes that are not a frame (all zero: no tag).
@@ -1006,7 +1008,7 @@ TEST(StackSnapshot, PreviousFrameHeaderVersionIsRejectedBeforeRestore) {
            UINT64_C(0x3330304B54534752)}) {
   std::vector<unsigned char> old_blob(static_cast<const unsigned char *>(data),
       static_cast<const unsigned char *>(data) + size);
-  std::memcpy(old_blob.data(), &old_magic, sizeof old_magic);
+  put_le(old_blob.data(), old_magic, 8);
 
   struct Fake {
     static GRCORE_Result snapshot(GRCORE_Context *, void * value,
@@ -1021,7 +1023,7 @@ TEST(StackSnapshot, PreviousFrameHeaderVersionIsRejectedBeforeRestore) {
   };
   static const GRCORE_Key fake = GRCORE_KEY_INIT("runtime-core.guest",
       GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr,
-      Fake::snapshot, Fake::restore, Fake::settle);
+      Fake::snapshot, Fake::restore, Fake::settle, grcore_build_identity());
   RunWorld source;
   ASSERT_EQ(grcore_context_register(source.ctx, &fake, &old_blob), GRCORE_OK);
   Snap old_snapshot;
@@ -1320,7 +1322,7 @@ TEST(StackCallback, ASnapshotCarriesTheCallbackStateAndRefusesAnInconsistentOne)
   size_t at = SIZE_MAX;
   for (size_t i = 0; i + 4 <= blob.size(); i++) {
     uint32_t v;
-    std::memcpy(&v, blob.data() + i, 4);
+    v = static_cast<uint32_t>(get_le(blob.data() + i, 4));
     if (v == kStep) {
       at = i;
       break;
@@ -1357,13 +1359,13 @@ TEST(StackCallback, ASnapshotCarriesTheCallbackStateAndRefusesAnInconsistentOne)
   };
   static const GRCORE_Key fake = GRCORE_KEY_INIT("runtime-core.guest",
       GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr,
-      Fake::snapshot, Fake::restore, Fake::settle);
+      Fake::snapshot, Fake::restore, Fake::settle, grcore_build_identity());
   // The control: the unpatched bytes through the same path restore.
   for (int control = 1; control >= 0; control--) {
     for (const Patch & p : patches) {
       std::vector<unsigned char> bytes = blob;
       if (control == 0) {
-        std::memcpy(bytes.data() + p.at, &p.value, 4);
+        put_le(bytes.data() + p.at, p.value, 4);
       }
       RunWorld source;
       ASSERT_EQ(grcore_context_register(source.ctx, &fake, &bytes), GRCORE_OK);
@@ -1377,6 +1379,63 @@ TEST(StackCallback, ASnapshotCarriesTheCallbackStateAndRefusesAnInconsistentOne)
       }
     }
   }
+}
+
+/* RC-46: the guest stack's blob carries the build identity of the library that
+ * wrote it, and a blob from another build is refused as unsupported, naming
+ * the key, before a frame of it is read. The container is walked by its
+ * documented layout to find the blob's identity. */
+TEST(StackSnapshot, AGuestBlobFromAnotherBuildIsUnsupportedAndNamesItsKey) {
+  StackWorld src;
+  fill_stack(src);
+  Snap snap;
+  ASSERT_EQ(grcore_context_snapshot(src.ctx, nullptr, &snap.s), GRCORE_OK);
+  size_t size = 0;
+  const auto * p = static_cast<const unsigned char *>(grcore_snapshot_bytes(snap.s, &size));
+  std::vector<unsigned char> b(p, p + size);
+  size_t at = 12;
+  at += 1 + b[at];       // producer
+  at += 1 + b[at];       // build identity
+  at += 45;              // core section
+  uint64_t count = get_le(b.data() + at, 4);
+  at += 4;
+  size_t identity_at = 0;
+  for (uint64_t i = 0; i < count; i++) {
+    size_t name = static_cast<size_t>(get_le(b.data() + at, 2));
+    std::string blob_name(reinterpret_cast<const char *>(b.data() + at + 2), name);
+    at += 2 + name;
+    if (blob_name == "runtime-core.guest") {
+      identity_at = at;
+    }
+    at += 1 + b[at];
+    at += 8 + static_cast<size_t>(get_le(b.data() + at, 8));
+  }
+  ASSERT_EQ(at, b.size());
+  ASSERT_NE(identity_at, 0u);
+  ASSERT_EQ(std::string(reinterpret_cast<const char *>(b.data() + identity_at + 1),
+                b[identity_at]),
+      grcore_build_identity());
+
+  // The control: the bytes as written restore.
+  {
+    GRCORE_Snapshot * read = nullptr;
+    ASSERT_EQ(grcore_snapshot_from_bytes(b.data(), b.size(), nullptr, &read, nullptr), GRCORE_OK);
+    StackWorld dst;
+    EXPECT_EQ(grcore_context_restore(dst.ctx, read, nullptr), GRCORE_OK);
+    grcore_snapshot_release(read);
+  }
+  b[identity_at + 1] ^= 0x01;
+  GRCORE_Snapshot * read = nullptr;
+  ASSERT_EQ(grcore_snapshot_from_bytes(b.data(), b.size(), nullptr, &read, nullptr), GRCORE_OK)
+      << "the container is this build's; only the blob's writer is not";
+  StackWorld dst;
+  EXPECT_EQ(grcore_context_restore(dst.ctx, read, nullptr), GRCORE_ERR_UNSUPPORTED);
+  GRCORE_SnapshotFailure f = {};
+  ASSERT_EQ(grcore_context_snapshot_failure(dst.ctx, &f), GRCORE_OK);
+  EXPECT_STREQ(f.key, "runtime-core.guest");
+  EXPECT_STREQ(f.reason, "a blob written by another build of its key");
+  EXPECT_EQ(grcore_stack_frame_count(dst.stack), 0u);
+  grcore_snapshot_release(read);
 }
 
 int main(int argc, char ** argv) {

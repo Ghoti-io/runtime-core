@@ -12,6 +12,7 @@
 #include "test_helpers.h"
 
 #include "../../src/a/guest_internal.h"
+#include "../../src/b/context_internal.h"
 
 #include <cstddef>
 #include <cstring>
@@ -340,7 +341,7 @@ TEST(StepFinish, ARestoredStepFinishRecordIsCheckedByItsShape) {
   size_t at = SIZE_MAX;
   for (size_t i = 0; i + 8 <= good.size(); i++) {
     uint64_t w;
-    std::memcpy(&w, good.data() + i, 8);
+    w = get_le(good.data() + i, 8);
     if (w == GRCORE_CONTINUATION_STEP_FINISH) {
       at = i;
       break;
@@ -350,10 +351,10 @@ TEST(StepFinish, ARestoredStepFinishRecordIsCheckedByItsShape) {
   const size_t slot0 = at - 8;
   const size_t header = slot0 - GRCORE_FRAME_HEADER;
   auto half = [](std::vector<unsigned char> & b, size_t off, uint32_t w) {
-    std::memcpy(b.data() + off, &w, 4);
+    put_le(b.data() + off, w, 4);
   };
   auto word = [](std::vector<unsigned char> & b, size_t off, uint64_t w) {
-    std::memcpy(b.data() + off, &w, 8);
+    put_le(b.data() + off, w, 8);
   };
   struct Fake {
     static GRCORE_Result snapshot(GRCORE_Context *, void * value,
@@ -368,7 +369,7 @@ TEST(StepFinish, ARestoredStepFinishRecordIsCheckedByItsShape) {
   };
   static const GRCORE_Key fake = GRCORE_KEY_INIT("runtime-core.guest",
       GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr,
-      Fake::snapshot, Fake::restore, Fake::settle);
+      Fake::snapshot, Fake::restore, Fake::settle, grcore_build_identity());
   auto restore = [&](std::vector<unsigned char> bytes) {
     RunWorld source;
     EXPECT_EQ(grcore_context_register(source.ctx, &fake, &bytes), GRCORE_OK);

@@ -27,21 +27,21 @@ const char kEngine[] = "test-engine";
 const unsigned char kIdentity[] = {1, 2, 3};
 
 const GRCORE_Key kEngineKey = GRCORE_KEY_INIT("test.engine-records", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 // The same length as kEngineKey's name, and another name.
 const GRCORE_Key kOtherEngineKey = GRCORE_KEY_INIT("test.engine-recordz", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 /* A DECIDE handler that counts the polls it is asked at: a slow poll. */
 void count_polls(GRCORE_Context *, void * value, GRCORE_PollCall *) {
   ++*static_cast<int *>(value);
 }
 const GRCORE_Key kCounter = GRCORE_KEY_INIT("test.counter", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_DECIDE, nullptr, count_polls, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_DECIDE, nullptr, count_polls, nullptr, nullptr, nullptr, nullptr);
 const GRCORE_Key kUnnamedKey = GRCORE_KEY_INIT(nullptr, GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 const GRCORE_Key kKinds = GRCORE_KEY_INIT("test.kinds", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 /* A handler that, at a poll, notes which of the test's keyed kinds are
  * pending and clears them: what a service observes of its requests. */
@@ -60,7 +60,7 @@ void observe_kinds(GRCORE_Context * ctx, void * value, GRCORE_PollCall * call) {
   }
 }
 const GRCORE_Key kObserver = GRCORE_KEY_INIT("test.observer", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_DECIDE, nullptr, observe_kinds, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_DECIDE, nullptr, observe_kinds, nullptr, nullptr, nullptr, nullptr);
 
 /* A deterministic context of its own group, with the "alpha" engine and one
  * frame whose identity the program moves. */

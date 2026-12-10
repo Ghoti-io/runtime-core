@@ -42,6 +42,7 @@
 #include <ghoti.io/runtime-core/b/request.h>
 #include <ghoti.io/runtime-core/b/roots.h>
 #include <ghoti.io/runtime-core/b/run.h>
+#include <ghoti.io/runtime-core/b/snapshot.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -273,6 +274,8 @@ struct GRCORE_Context {
    *  request, `replay_armed` is set and the fuel charge that reaches
    *  `replay_wake_at` raises the overflow signal so the poll there is slow. */
   int recorder_mode;
+  /** The last snapshot take or restore's failure (b/snapshot.h). */
+  GRCORE_SnapshotFailure snapshot_failure;
   struct GRCORE_Recorder * recorder;
   const unsigned char * replay_log;
   size_t replay_size;
@@ -527,6 +530,13 @@ static inline GRCORE_RestoreHook grcore_key_restore(const GRCORE_Key * key) {
 static inline GRCORE_SettleHook grcore_key_settle(const GRCORE_Key * key) {
   return GRCORE_KEY_HAS(key, settle) ? key->settle : NULL;
 }
+static inline const char * grcore_key_snapshot_identity(const GRCORE_Key * key) {
+  return GRCORE_KEY_HAS(key, snapshot_identity) ? key->snapshot_identity : NULL;
+}
+
+/** @brief This build's identity (a digest of core's sources and flags): the
+ *  snapshot identity of core's own key, and the stamp of its containers. */
+GRCORE_INTERNAL_API const char * grcore_build_identity(void);
 
 #ifdef __cplusplus
 }

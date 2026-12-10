@@ -326,11 +326,13 @@ $(LIBVER_GEN): force-libver
 		'#endif // GHOTI_IO_GRCORE_LIBVER_GEN_H' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
-# The build identity a replay log is stamped with (b/recorder.h): a digest of
-# every source, header and this Makefile, which defines the flags. Any change
-# to core is another build, and a log written by one is refused by the other.
-# Regenerated on every make and replaced only when the digest changes, so
-# recorder.o is rebuilt only then. It is not installed.
+# The build identity a replay log is stamped with (b/recorder.h), and a
+# context snapshot's container and the guest stack's key (b/snapshot.h, the
+# key in a/engine.c): a digest of every source, header and this Makefile,
+# which defines the flags. Any change to core is another build, and a log
+# written by one is refused by the other. Regenerated on every make and
+# replaced only when the digest changes, so the objects that include it are
+# rebuilt only then. It is not installed.
 BUILDID_GEN := $(GEN_DIR)/internal/grcore_build_id.h
 BUILDID_INPUTS = $(sort $(shell find src include -type f \( -name '*.c' -o -name '*.h' \)) Makefile)
 SHA256 := $(shell command -v sha256sum 2>/dev/null || printf 'shasum -a 256')
@@ -352,7 +354,7 @@ $(BUILDID_GEN): force-buildid
 		'#endif' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
-$(OBJ_DIR)/b/recorder.o: $(BUILDID_GEN)
+$(OBJ_DIR)/a/engine.o $(OBJ_DIR)/b/recorder.o $(OBJ_DIR)/b/snapshot.o: $(BUILDID_GEN)
 
 $(OBJ_DIR)/%.o: src/%.c $(FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
@@ -407,7 +409,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: check-sanitizer-build
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
-.PHONY: fuzz fuzz-clean fuzz-replay fuzz-replay_log fuzz-run-replay_log
+.PHONY: fuzz fuzz-clean fuzz-replay fuzz-replay_log fuzz-run-replay_log fuzz-snapshot fuzz-run-snapshot
 
 watch: ## Watch sources and rebuild
 	@while true; do \
@@ -728,7 +730,7 @@ ifeq ($(UNAME_S), Linux)
 	ASAN_CFLAGS += -fPIC
 endif
 
-$(ASAN_OBJ_DIR)/b/recorder.o: $(BUILDID_GEN)
+$(ASAN_OBJ_DIR)/a/engine.o $(ASAN_OBJ_DIR)/b/recorder.o $(ASAN_OBJ_DIR)/b/snapshot.o: $(BUILDID_GEN)
 
 $(ASAN_OBJ_DIR)/%.o: src/%.c $(ASAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
@@ -807,7 +809,7 @@ ifeq ($(UNAME_S), Linux)
 	TSAN_CFLAGS += -fPIC
 endif
 
-$(TSAN_OBJ_DIR)/b/recorder.o: $(BUILDID_GEN)
+$(TSAN_OBJ_DIR)/a/engine.o $(TSAN_OBJ_DIR)/b/recorder.o $(TSAN_OBJ_DIR)/b/snapshot.o: $(BUILDID_GEN)
 
 $(TSAN_OBJ_DIR)/%.o: src/%.c $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
@@ -886,8 +888,9 @@ endif
 # fails on a crash. It is part of `make test`, so a regression that a fuzzer
 # once found is a failing test and not a campaign to repeat. It fails on an
 # empty corpus: a replay over nothing reports success over a population of
-# zero. The seeds are made by tests/fuzz/make_replay_log_seeds.py.
-FUZZ_HARNESSES := replay_log
+# zero. The seeds are made by tests/fuzz/make_replay_log_seeds.py and
+# tests/fuzz/make_snapshot_seeds.py.
+FUZZ_HARNESSES := replay_log snapshot
 FUZZ_REPLAYS := $(foreach h,$(FUZZ_HARNESSES),$(APP_DIR)/fuzz/replay_$(h)$(EXE_EXTENSION))
 -include $(FUZZ_REPLAYS:$(EXE_EXTENSION)=.d)
 
@@ -935,7 +938,7 @@ ifdef PREFIX
 FUZZ_RPATH := -Wl,-rpath,$(LIB_INSTALL_PATH)/$(SUITE)
 endif
 
-$(FUZZ_OBJ_DIR)/b/recorder.o: $(BUILDID_GEN)
+$(FUZZ_OBJ_DIR)/a/engine.o $(FUZZ_OBJ_DIR)/b/recorder.o $(FUZZ_OBJ_DIR)/b/snapshot.o: $(BUILDID_GEN)
 
 $(FUZZ_OBJ_DIR)/%.o: src/%.c $(FUZZ_FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
@@ -971,9 +974,10 @@ fuzz-run-$2: $$(FUZZ_APP_DIR)/$1
 endef
 
 $(eval $(call fuzz-rule,fuzz_replay_log,replay_log))
+$(eval $(call fuzz-rule,fuzz_snapshot,snapshot))
 
 fuzz: ## Build and run every fuzzer for $(FUZZ_TIME) seconds each
-fuzz: fuzz-run-replay_log
+fuzz: fuzz-run-replay_log fuzz-run-snapshot
 
 fuzz-clean: ## Remove the fuzz build (keeps the corpus)
 	-@rm -rf $(FUZZ_DIR)

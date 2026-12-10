@@ -29,7 +29,7 @@
 #include <string.h>
 
 static const GRCORE_Key fuzz_key = GRCORE_KEY_INIT("fuzz.key", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, NULL, NULL, NULL, NULL, NULL);
+    GRCORE_PHASE_NONE, NULL, NULL, NULL, NULL, NULL, NULL);
 
 static GRCORE_Context * make_context(GRCORE_Group * group) {
   GRCORE_Options * o = NULL;

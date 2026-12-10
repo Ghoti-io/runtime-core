@@ -569,6 +569,55 @@ GRCORE_Result grcore_context_poll_callback(
 
 #define GRCORE_GUEST_BLOB_MAGIC UINT64_C(0x3430304B54534752) /* "RGSTK004": 72-byte frame headers with a kind and a continuation */
 
+/* The header on the wire (RC-17): its fields in declaration order,
+ * little-endian, 3 of 64 bits and 12 of 32, which is GRCORE_FRAME_HEADER
+ * bytes; never the struct's own bytes, whose order is the host's. */
+_Static_assert(sizeof(GRCORE_FrameHeader) == GRCORE_FRAME_HEADER,
+    "the wire header is the struct's fields with no padding");
+
+static GRCORE_Result write_header(GRCORE_SnapshotWriter * w, const GRCORE_FrameHeader * h) {
+  const uint64_t wide[3] = {h->prev, h->function, h->offset};
+  const uint32_t narrow[12] = {h->size, h->engine, h->slot_count, h->guest_function,
+      h->tag, h->step, h->callback_poll, h->callback_polls, h->in_callback,
+      h->continuation, h->kind, h->reserved};
+  GRCORE_Result r = GRCORE_OK;
+  for (size_t i = 0; r == GRCORE_OK && i < 3; i++) {
+    r = grcore_snapshot_writer_u64(w, wide[i]);
+  }
+  for (size_t i = 0; r == GRCORE_OK && i < 12; i++) {
+    r = grcore_snapshot_writer_u32(w, narrow[i]);
+  }
+  return r;
+}
+
+static uint64_t le64(const unsigned char * p) {
+  uint64_t v = 0;
+  for (int i = 7; i >= 0; i--) {
+    v = v << 8 | p[i];
+  }
+  return v;
+}
+
+static uint32_t le32(const unsigned char * p) {
+  uint32_t v = 0;
+  for (int i = 3; i >= 0; i--) {
+    v = v << 8 | p[i];
+  }
+  return v;
+}
+
+static void read_header(const unsigned char * p, GRCORE_FrameHeader * h) {
+  h->prev = le64(p);
+  h->function = le64(p + 8);
+  h->offset = le64(p + 16);
+  uint32_t * narrow[12] = {&h->size, &h->engine, &h->slot_count, &h->guest_function,
+      &h->tag, &h->step, &h->callback_poll, &h->callback_polls, &h->in_callback,
+      &h->continuation, &h->kind, &h->reserved};
+  for (size_t i = 0; i < 12; i++) {
+    *narrow[i] = le32(p + 24 + 4 * i);
+  }
+}
+
 GRCORE_Result grcore_guest_snapshot(
     GRCORE_Context * context, void * value, GRCORE_SnapshotWriter * writer) {
   (void)context;
@@ -603,7 +652,7 @@ GRCORE_Result grcore_guest_snapshot(
     if (!grcore_stack_hook_frame(stack, (GRCORE_FrameRef){offset}, 0, &frame, &h)) {
       return GRCORE_ERR_INTERNAL; /* the stack's own invariant */
     }
-    r = grcore_snapshot_writer_write(writer, stack->buffer + offset, sizeof h);
+    r = write_header(writer, &h);
     for (size_t i = 0; r == GRCORE_OK && i < h.slot_count; i++) {
       uint64_t word;
       memcpy(&word, stack->buffer + offset + GRCORE_FRAME_HEADER + 8u * i,
@@ -690,7 +739,7 @@ static GRCORE_Result guest_parse(const GRCORE_Stack * stack,
     if (b.used - offset < GRCORE_FRAME_HEADER) {
       return GRCORE_ERR_CORRUPT;
     }
-    memcpy(&h, b.bytes + (offset - GRCORE_STACK_BASE), sizeof h);
+    read_header(b.bytes + (offset - GRCORE_STACK_BASE), &h);
     if (h.tag != tag_for(offset) || h.prev != previous ||
         h.slot_count > GRCORE_FRAME_MAX_SLOTS ||
         h.size != GRCORE_FRAME_HEADER + 8u * h.slot_count ||
@@ -709,8 +758,10 @@ static GRCORE_Result guest_parse(const GRCORE_Stack * stack,
       if (h.slot_count < GRCORE_CONTINUATION_FIXED_SLOTS) {
         return GRCORE_ERR_CORRUPT;
       }
-      memcpy(fixed, b.bytes + (offset - GRCORE_STACK_BASE) + GRCORE_FRAME_HEADER,
-          sizeof fixed);
+      for (size_t k = 0; k < GRCORE_CONTINUATION_FIXED_SLOTS; k++) {
+        fixed[k] = le64(b.bytes + (offset - GRCORE_STACK_BASE) +
+            GRCORE_FRAME_HEADER + 8u * k);
+      }
       /* The header's position is the one the slots name: a callback's
        * record is inside the record's step, with no poll yet, in the
        * continuation it waits to run; a step-finish record (RC-43) is
@@ -780,9 +831,18 @@ GRCORE_Result grcore_guest_restore(GRCORE_Context * context, void * value,
     }
     return r;
   }
-  if (b.used > GRCORE_STACK_BASE) {
-    memcpy(stack->buffer + GRCORE_STACK_BASE, b.bytes,
-        (size_t)(b.used - GRCORE_STACK_BASE));
+  /* Each field from its little-endian form into this host's: the header
+   * through the struct, each slot as one native word. */
+  for (size_t offset = GRCORE_STACK_BASE; offset < (size_t)b.used;) {
+    const unsigned char * from = b.bytes + (offset - GRCORE_STACK_BASE);
+    GRCORE_FrameHeader h;
+    read_header(from, &h);
+    memcpy(stack->buffer + offset, &h, sizeof h);
+    for (size_t i = 0; i < h.slot_count; i++) {
+      uint64_t word = le64(from + GRCORE_FRAME_HEADER + 8u * i);
+      memcpy(stack->buffer + offset + GRCORE_FRAME_HEADER + 8u * i, &word, sizeof word);
+    }
+    offset += h.size;
   }
   stack->used = (size_t)b.used;
   stack->top = (size_t)b.top;

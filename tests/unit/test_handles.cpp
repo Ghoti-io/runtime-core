@@ -711,7 +711,7 @@ void probe_destroy(GRCORE_Context * c, void * value) {
 
 const GRCORE_Key kProbeKey = GRCORE_KEY_INIT(
     "test.handles.probe", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, probe_destroy,
-    nullptr, nullptr, nullptr, nullptr);
+    nullptr, nullptr, nullptr, nullptr, nullptr);
 
 } // namespace
 

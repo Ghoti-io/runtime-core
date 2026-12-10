@@ -242,13 +242,13 @@ inline void probe_handler(GRCORE_Context * c, void * value, GRCORE_PollCall * ca
   }
 }
 inline const GRCORE_Key kDecideKey = GRCORE_KEY_INIT("decide", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_DECIDE, nullptr, probe_handler, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_DECIDE, nullptr, probe_handler, nullptr, nullptr, nullptr, nullptr);
 inline const GRCORE_Key kActKey = GRCORE_KEY_INIT("act", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_ACT, nullptr, probe_handler, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_ACT, nullptr, probe_handler, nullptr, nullptr, nullptr, nullptr);
 inline const GRCORE_Key kObserveKey = GRCORE_KEY_INIT("observe", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_OBSERVE, nullptr, probe_handler, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_OBSERVE, nullptr, probe_handler, nullptr, nullptr, nullptr, nullptr);
 inline const GRCORE_Key kYieldKey = GRCORE_KEY_INIT("yield", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_YIELD, nullptr, probe_handler, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_YIELD, nullptr, probe_handler, nullptr, nullptr, nullptr, nullptr);
 
 /* ---- Engines and frames ----------------------------------------------- */
 
@@ -960,5 +960,21 @@ inline ChildOutcome run_in_child(const std::function<void()> & body, unsigned ti
 } // namespace grcore_test
 #endif
 
+
+/* A field of a snapshot blob or container, which is little-endian whatever the
+ * host (RC-17): `width` bytes at `p`. */
+inline uint64_t get_le(const unsigned char * p, int width) {
+  uint64_t v = 0;
+  for (int i = width - 1; i >= 0; i--) {
+    v = v << 8 | p[i];
+  }
+  return v;
+}
+
+inline void put_le(unsigned char * p, uint64_t v, int width) {
+  for (int i = 0; i < width; i++) {
+    p[i] = static_cast<unsigned char>(v >> (8 * i));
+  }
+}
 
 #endif /* GHOTI_IO_GRCORE_TEST_HELPERS_H */

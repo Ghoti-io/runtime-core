@@ -162,13 +162,13 @@ static void decide_memory(
 
 static const GRCORE_Key core_keys[CORE] = {
     GRCORE_KEY_INIT("terminate", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL,
-        decide_terminate, NULL, NULL, NULL),
-    GRCORE_KEY_INIT("time", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL, decide_time, NULL, NULL, NULL),
+        decide_terminate, NULL, NULL, NULL, NULL),
+    GRCORE_KEY_INIT("time", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL, decide_time, NULL, NULL, NULL, NULL),
     GRCORE_KEY_INIT("interrupt", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL,
-        decide_interrupt, NULL, NULL, NULL),
-    GRCORE_KEY_INIT("fuel", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL, decide_fuel, NULL, NULL, NULL),
+        decide_interrupt, NULL, NULL, NULL, NULL),
+    GRCORE_KEY_INIT("fuel", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL, decide_fuel, NULL, NULL, NULL, NULL),
     GRCORE_KEY_INIT("memory", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_DECIDE, NULL,
-        decide_memory, NULL, NULL, NULL),
+        decide_memory, NULL, NULL, NULL, NULL),
 };
 
 const GRCORE_Key * grcore_core_key(GRCORE_RequestKind kind) {

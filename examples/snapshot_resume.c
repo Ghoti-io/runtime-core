@@ -115,7 +115,7 @@ static GRCORE_Result loop_settle(GRCORE_Context * context, void * value,
 }
 
 static const GRCORE_Key loop_key = GRCORE_KEY_INIT("example loop", GRCORE_CARDINALITY_ONE,
-    GRCORE_PHASE_NONE, NULL, NULL, loop_snapshot, loop_restore, loop_settle);
+    GRCORE_PHASE_NONE, NULL, NULL, loop_snapshot, loop_restore, loop_settle, "example loop 1");
 
 typedef struct {
   GRCORE_Group * group;

@@ -77,7 +77,7 @@ void act_reclaim(GRCORE_Context *, void * value, GRCORE_PollCall * call) {
   }
 }
 const GRCORE_Key kReclaimKey = GRCORE_KEY_INIT("reclaim", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_ACT, nullptr, act_reclaim, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_ACT, nullptr, act_reclaim, nullptr, nullptr, nullptr, nullptr);
 
 } // namespace
 

@@ -50,7 +50,7 @@ GRCORE_Result holder_settle(
 }
 const GRCORE_Key kHolderKey = GRCORE_KEY_INIT("holder", GRCORE_CARDINALITY_ONE,
     GRCORE_PHASE_NONE, nullptr, nullptr, holder_snapshot, holder_restore,
-    holder_settle);
+    holder_settle, "test 1");
 
 void * lookup_marker(void * user, const char *) { return user; }
 

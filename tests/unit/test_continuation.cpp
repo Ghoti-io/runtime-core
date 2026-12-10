@@ -10,6 +10,7 @@
 #include "test_helpers.h"
 
 #include "../../src/a/guest_internal.h"
+#include "../../src/b/context_internal.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -463,7 +464,7 @@ TEST(Continuation, ASnapshotWhoseRecordIsMalformedIsCorrupt) {
   size_t at = SIZE_MAX;
   for (size_t i = 0; i + 8 <= good.size(); i++) {
     uint64_t w;
-    std::memcpy(&w, good.data() + i, 8);
+    w = get_le(good.data() + i, 8);
     if (w == kCallback) {
       at = i;
       break;
@@ -474,10 +475,10 @@ TEST(Continuation, ASnapshotWhoseRecordIsMalformedIsCorrupt) {
   const size_t header = slot0 - GRCORE_FRAME_HEADER;
   const size_t below = header - (GRCORE_FRAME_HEADER + 16);
   auto half = [&](std::vector<unsigned char> & b, size_t off, uint32_t w) {
-    std::memcpy(b.data() + off, &w, 4);
+    put_le(b.data() + off, w, 4);
   };
   auto word = [&](std::vector<unsigned char> & b, size_t off, uint64_t w) {
-    std::memcpy(b.data() + off, &w, 8);
+    put_le(b.data() + off, w, 8);
   };
   struct Fake {
     static GRCORE_Result snapshot(GRCORE_Context *, void * value,
@@ -492,7 +493,7 @@ TEST(Continuation, ASnapshotWhoseRecordIsMalformedIsCorrupt) {
   };
   static const GRCORE_Key fake = GRCORE_KEY_INIT("runtime-core.guest",
       GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE, nullptr, nullptr,
-      Fake::snapshot, Fake::restore, Fake::settle);
+      Fake::snapshot, Fake::restore, Fake::settle, grcore_build_identity());
   auto restore = [&](std::vector<unsigned char> bytes) {
     RunWorld source;
     EXPECT_EQ(grcore_context_register(source.ctx, &fake, &bytes), GRCORE_OK);
@@ -530,7 +531,8 @@ TEST(Continuation, ASnapshotWhoseRecordIsMalformedIsCorrupt) {
   {
     auto b = good;
     uint32_t kind = 2;
-    std::memcpy(b.data() + header + offsetof(GRCORE_FrameHeader, kind), &kind, 4);
+    // The wire header is the struct's fields in order with no padding.
+    put_le(b.data() + header + offsetof(GRCORE_FrameHeader, kind), kind, 4);
     EXPECT_EQ(restore(b), GRCORE_ERR_CORRUPT) << "a frame kind nobody knows";
   }
   // The header's position must be the one the slots name.

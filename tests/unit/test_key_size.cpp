@@ -72,7 +72,7 @@ static_assert(offsetof(OldKey, name) == offsetof(GRCORE_Key, name), "prefix");
 // A key whose tail is tripwires, built at full size: the control.
 GRCORE_Key tripwire_key(const char * name, GRCORE_Phase phase) {
   return GRCORE_KEY_INIT(name, GRCORE_CARDINALITY_ONE, phase, count_destroy,
-      tripwire_poll, tripwire_snapshot, tripwire_restore, tripwire_settle);
+      tripwire_poll, tripwire_snapshot, tripwire_restore, tripwire_settle, "test 1");
 }
 
 // An exactly-sized heap block holding an OldKey. Reading one byte past it is
@@ -116,7 +116,7 @@ size_t blob_count_of(GRCORE_Context * c) {
 
 TEST(KeySize, TheInitialiserWritesTheSizeOfTheStructItWasCompiledAgainst) {
   static const GRCORE_Key k = GRCORE_KEY_INIT("k", GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
   EXPECT_EQ(k.size, sizeof(GRCORE_Key));
   EXPECT_GE(k.size, GRCORE_KEY_MIN_SIZE);
   EXPECT_TRUE(grcore_key_valid(&k));
@@ -183,15 +183,19 @@ TEST(KeySize, EachTrailingMemberIsReadOnlyWhereTheSizeReachesItsEnd) {
       {offsetof(GRCORE_Key, poll) + sizeof(void *), 1, 0},
       {offsetof(GRCORE_Key, snapshot) + sizeof(void *), 1, 0},
       {offsetof(GRCORE_Key, restore) + sizeof(void *), 1, 0},
+      // The generation before `snapshot_identity`: every hook and no
+      // identity. The take is refused rather than writing a blob whose
+      // writer no restore could check.
+      {offsetof(GRCORE_Key, settle) + sizeof(void *), 1, 0},
       {sizeof(GRCORE_Key), 1, 1},
   };
   for (const Cut & cut : cuts) {
     reset_counts();
     GRCORE_Key k = tripwire_key("cut", GRCORE_PHASE_OBSERVE);
     k.size = cut.size;
-    // A snapshot hook without its restore and settle is refused, as ever; a
-    // cut that drops them leaves a key that has no snapshot hook, or an
-    // incomplete one.
+    // A snapshot hook without its restore, its settle or its identity is
+    // refused, as ever; a cut that drops them leaves a key that has no
+    // snapshot hook, or an incomplete one.
     RunWorld w;
     ASSERT_EQ(grcore_context_register(w.ctx, &k, w.ctx), GRCORE_OK)
         << "size " << cut.size;
@@ -202,7 +206,7 @@ TEST(KeySize, EachTrailingMemberIsReadOnlyWhereTheSizeReachesItsEnd) {
       EXPECT_EQ(grcore_snapshot_blob_count(s), 1u);
       grcore_snapshot_release(s);
     } else if (cut.size > offsetof(GRCORE_Key, snapshot)) {
-      // snapshot present, restore or settle absent: the incomplete set.
+      // snapshot present; restore, settle or identity absent: incomplete.
       EXPECT_EQ(r, GRCORE_ERR_INVALID) << "size " << cut.size;
     } else {
       EXPECT_EQ(r, GRCORE_OK);

@@ -26,11 +26,11 @@ void log_destroy(GRCORE_Context *, void * value) {
 }
 
 const GRCORE_Key kOne = GRCORE_KEY_INIT("one", GRCORE_CARDINALITY_ONE, GRCORE_PHASE_NONE,
-    log_destroy, nullptr, nullptr, nullptr, nullptr);
+    log_destroy, nullptr, nullptr, nullptr, nullptr, nullptr);
 const GRCORE_Key kMany = GRCORE_KEY_INIT("many", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_DECIDE, log_destroy, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_DECIDE, log_destroy, nullptr, nullptr, nullptr, nullptr, nullptr);
 const GRCORE_Key kQuiet = GRCORE_KEY_INIT("quiet", GRCORE_CARDINALITY_MANY,
-    GRCORE_PHASE_YIELD, nullptr, nullptr, nullptr, nullptr, nullptr);
+    GRCORE_PHASE_YIELD, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 struct World {
   GRCORE_Group * group = nullptr;
@@ -166,7 +166,7 @@ TEST(Context, KeysAreIdentifiedByAddressNotName) {
   char a[] = "a", b[] = "b";  // before the world: its teardown reads them
   World w;
   static const GRCORE_Key twin = GRCORE_KEY_INIT("one", GRCORE_CARDINALITY_ONE,
-      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
   EXPECT_EQ(grcore_context_register(w.ctx, &kOne, a), GRCORE_OK);
   EXPECT_EQ(grcore_context_register(w.ctx, &twin, b), GRCORE_OK);
   EXPECT_EQ(grcore_context_slot(w.ctx, &twin), b);
@@ -179,9 +179,9 @@ TEST(Context, RegisterRefusalsLeaveTheTableUnchanged) {
   EXPECT_EQ(grcore_context_register(w.ctx, &kMany, nullptr), GRCORE_ERR_INVALID);
   EXPECT_EQ(grcore_context_register(w.ctx, nullptr, a), GRCORE_ERR_INVALID);
   GRCORE_Key bad_card = GRCORE_KEY_INIT("x", static_cast<GRCORE_Cardinality>(9),
-      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr);
+      GRCORE_PHASE_NONE, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
   GRCORE_Key bad_phase = GRCORE_KEY_INIT("x", GRCORE_CARDINALITY_MANY,
-      static_cast<GRCORE_Phase>(9), nullptr, nullptr, nullptr, nullptr, nullptr);
+      static_cast<GRCORE_Phase>(9), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
   EXPECT_EQ(grcore_context_register(w.ctx, &bad_card, a), GRCORE_ERR_INVALID);
   EXPECT_EQ(grcore_context_register(w.ctx, &bad_phase, a), GRCORE_ERR_INVALID);
   ASSERT_EQ(grcore_context_transition(w.ctx, GRCORE_CONFIG_RUNNING), GRCORE_OK);
@@ -253,7 +253,7 @@ void free_through_context(GRCORE_Context * c, void * value) {
   g_blocks_at_last_destroy = static_cast<int>(grcore_context_memory_blocks(c));
 }
 const GRCORE_Key kHeld = GRCORE_KEY_INIT("held", GRCORE_CARDINALITY_MANY, GRCORE_PHASE_NONE,
-    free_through_context, nullptr, nullptr, nullptr, nullptr);
+    free_through_context, nullptr, nullptr, nullptr, nullptr, nullptr);
 } // namespace
 
 TEST(Context, MeterBlocksEqualWhatRegistrantsStillHoldAtTheEnd) {
@@ -466,7 +466,7 @@ const GRCORE_Key kProbe = GRCORE_KEY_INIT("probe", GRCORE_CARDINALITY_MANY,
       td->slot_seen = grcore_context_slot(c, &kOne);
       td->count_seen = grcore_context_registration_count(c);
       (void)value;
-    }, nullptr, nullptr, nullptr, nullptr);
+    }, nullptr, nullptr, nullptr, nullptr, nullptr);
 } // namespace
 
 TEST(Context, ADestructorCannotChangeTheContextOrSeeDestroyedValues) {
