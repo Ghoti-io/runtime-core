@@ -23,7 +23,7 @@
  * @stability stable
  *
  * Context snapshots: a frozen, shareable image of a paused or idle context
- * (AD-12, AD-19, AD-20; the spine's Reserved Seams).
+ * (AD-12, AD-19, AD-20).
  *
  * A snapshot is *data*, not memory. It is a list of named byte blobs, one per
  * registered key that has snapshot hooks (b/key.h), written by the keys
