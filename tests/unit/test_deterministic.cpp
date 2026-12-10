@@ -111,9 +111,14 @@ TEST(Deterministic, ADeterministicContextHoldsARegionAlone) {
   GRCORE_Context * d = nullptr;
   GRCORE_Context * a = nullptr;
   GRCORE_Context * b = nullptr;
+  // a and b are granted shared memory (RC-13), so that they can share.
+  GRCORE_Options * sharing = nullptr;
+  ASSERT_EQ(grcore_options_create(nullptr, &sharing), GRCORE_OK);
+  ASSERT_EQ(grcore_options_set_capabilities(sharing, GRCORE_CAPABILITY_SHARED_MEMORY), GRCORE_OK);
   ASSERT_EQ(grcore_context_create(g.g, det, &d), GRCORE_OK);
-  ASSERT_EQ(grcore_context_create(g.g, nullptr, &a), GRCORE_OK);
-  ASSERT_EQ(grcore_context_create(g.g, nullptr, &b), GRCORE_OK);
+  ASSERT_EQ(grcore_context_create(g.g, sharing, &a), GRCORE_OK);
+  ASSERT_EQ(grcore_context_create(g.g, sharing, &b), GRCORE_OK);
+  grcore_options_destroy(sharing);
   GRCORE_Region * r = nullptr;
   ASSERT_EQ(grcore_region_create(g.g, 4096, 4096, &r), GRCORE_OK);
   // Ordinary contexts share it; a deterministic one then cannot join.

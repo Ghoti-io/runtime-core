@@ -48,8 +48,9 @@ struct GRCORE_Region {
   size_t committed;  ///< Bytes usable and charged (whole pages); under `mutex`.
   size_t length;     ///< Published with release ordering; read with acquire.
   size_t refs;       ///< Touched only through `__atomic` builtins.
-  /** How many contexts have it attached, and whether one of them is
-   *  deterministic, which then holds it alone (RC-15); under `mutex`. */
+  /** How many contexts have it attached, and whether one of them was not
+   *  granted shared memory, which then holds it alone (RC-13); under
+   *  `mutex`. */
   size_t attached;
   bool exclusive;
   uint64_t id;
@@ -356,12 +357,18 @@ static bool context_ok(const GRCORE_Context * context) {
   return context != NULL && grcore_context_owned_by_caller(context);
 }
 
-/* Whether `context` may not attach `region` now: a deterministic context
- * holds a region alone, so it is refused one another context holds, and every
- * context is refused one a deterministic context holds (RC-15). Called with
- * the region's mutex held. */
+/* Whether `context` holds what it attaches alone: what shared memory grants
+ * is sharing (RC-13), and a deterministic context is never granted it
+ * (RC-15). */
+static bool holds_alone(const GRCORE_Context * context) {
+  return (context->capabilities & GRCORE_CAPABILITY_SHARED_MEMORY) == 0;
+}
+
+/* Whether `context` may not attach `region` now: a context that holds alone
+ * is refused one another context holds, and every context is refused one a
+ * context holds alone. Called with the region's mutex held. */
 static bool held_elsewhere(const GRCORE_Region * region, const GRCORE_Context * context) {
-  return region->exclusive || (context->deterministic && region->attached != 0);
+  return region->exclusive || (holds_alone(context) && region->attached != 0);
 }
 
 /* A context lets go of a region it had attached. */
@@ -382,8 +389,9 @@ GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
       return GRCORE_OK;
     }
   }
-  /* A deterministic context holds a region alone: shared memory is written
-   * by another thread at times no fuel count names (RC-15). Checked first and
+  /* A context not granted shared memory holds a region alone (RC-13); a
+   * deterministic one is never granted it, since shared memory is written by
+   * another thread at times no fuel count names (RC-15). Checked first and
    * claimed last, under the region's mutex, so a refused attach claims
    * nothing. */
   GCU_MUTEX_LOCK(region->mutex);
@@ -413,7 +421,7 @@ GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
   shared = held_elsewhere(region, context);
   if (!shared) {
     region->attached++;
-    region->exclusive = context->deterministic;
+    region->exclusive = holds_alone(context);
   }
   GCU_MUTEX_UNLOCK(region->mutex);
   if (shared) {

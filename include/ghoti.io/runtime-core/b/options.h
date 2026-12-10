@@ -271,9 +271,9 @@ GRCORE_API uint64_t grcore_options_get_native_stack_bytes(
  *  - refuses to create it unless the group's master seed was supplied by the
  *    host (::grcore_group_seed; ::grcore_group_seed_supplied), since a seed
  *    drawn from the system differs per run;
- *  - refuses to attach a region another context holds, and lets no other
- *    context attach one it holds (b/region.h), since shared memory is written
- *    by another thread at times no fuel count names;
+ *  - refuses to create it with ::GRCORE_CAPABILITY_SHARED_MEMORY, since shared
+ *    memory is written by another thread at times no fuel count names; so it
+ *    holds a region only alone (b/region.h);
  *  - is the only kind of context that can be recorded or replayed.
  *
  * Services read it (::grcore_context_deterministic) and add their own rules:
@@ -295,6 +295,50 @@ GRCORE_API GRCORE_Result grcore_options_set_deterministic(
  * @return The setting; false if unset or `options` is NULL.
  */
 GRCORE_API bool grcore_options_get_deterministic(const GRCORE_Options * options);
+
+/** @brief A set of ::GRCORE_CAPABILITY_SHARED_MEMORY and friends. */
+typedef uint32_t GRCORE_Capabilities;
+
+/**
+ * @brief Sharing a region with other contexts (b/region.h). Without it a
+ *   context holds a region only alone. An engine reads it to decide whether
+ *   shared memory exists for the guest at all (`SharedArrayBuffer`).
+ */
+#define GRCORE_CAPABILITY_SHARED_MEMORY (UINT32_C(1) << 0)
+/**
+ * @brief Blocking on another context's notify, the guest's `[[CanBlock]]`
+ *   (ECMA-262, agents). The group's wait table refuses a context without it;
+ *   ::grcore_context_wait, the host's park until a request, does not need it.
+ */
+#define GRCORE_CAPABILITY_BLOCK (UINT32_C(1) << 1)
+/** @brief Every capability this version defines. */
+#define GRCORE_CAPABILITIES_ALL \
+  (GRCORE_CAPABILITY_SHARED_MEMORY | GRCORE_CAPABILITY_BLOCK)
+
+/**
+ * @brief Sets what a context created from these options is granted.
+ *
+ * Nothing is granted unless it is set here, and a context's set is fixed when
+ * it is created (::grcore_context_capabilities). A deterministic context is
+ * never granted shared memory: ::grcore_context_create refuses the pair,
+ * whichever was set first.
+ *
+ * @param options The options.
+ * @param capabilities The whole set, replacing what was set before.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL options or a bit this
+ *   version does not define (the set is unchanged).
+ */
+GRCORE_API GRCORE_Result grcore_options_set_capabilities(
+    GRCORE_Options * options, GRCORE_Capabilities capabilities);
+
+/**
+ * @brief What the options grant.
+ *
+ * @param options The options.
+ * @return The set; none if unset or `options` is NULL.
+ */
+GRCORE_API GRCORE_Capabilities grcore_options_get_capabilities(
+    const GRCORE_Options * options);
 
 /**
  * @brief Stores a copy of `size` bytes under `key`, for a service to read

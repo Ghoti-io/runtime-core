@@ -2507,10 +2507,11 @@ core's.
 - **A host-supplied seed.** Creation is refused unless the group's master
   seed came from `grcore_group_seed`; a seed drawn from the system differs per
   run. `grcore_group_seed_supplied` says which.
-- **No shared memory.** A deterministic context holds a region alone: it
-  cannot attach one another context holds, and no other context can attach
-  one it holds, until it lets go. Another thread's writes land at times no
-  fuel count names.
+- **No shared memory.** A deterministic context is never granted
+  `GRCORE_CAPABILITY_SHARED_MEMORY` (part 13): creation refuses the pair. So
+  it holds a region alone: it cannot attach one another context holds, and
+  no other context can attach one it holds, until it lets go. Another
+  thread's writes land at times no fuel count names.
 - **No order from an address.** Nothing a guest can observe is ordered by
   an address in core: slots, engines, regions and attached registries are
   kept in registration order. The compiled-code registry is ordered by
@@ -2595,6 +2596,36 @@ later work.
 
 **Rejected: logging every poll.** A log of every poll would need the fast path
 to count, and would be as long as the run; requests are rare.
+
+## B, part 13: capabilities (RC-13)
+
+Two things a guest may do are not every context's to do: share memory with
+another context, and block until another context notifies it (ECMA-262's
+`[[CanBlock]]`, false for a browser's main thread). The host grants them
+with `grcore_options_set_capabilities` when it creates the context, and
+nothing is granted unless it is set there. The set is fixed for the
+context's life and anyone may read it with `grcore_context_capabilities`.
+An unknown bit is refused, so a host built against a later version cannot
+believe it granted something this one does not have.
+
+**What shared memory grants is sharing.** A context without it may still
+attach a region, but only alone: it is refused one another context holds,
+and while it holds one nobody else may attach it. An ungranted context
+keeps a private region (a non-shared wasm memory, say), and a region passed
+to it from a granted context cannot become shared with it. A deterministic
+context is never granted shared memory, and `grcore_context_create` refuses
+the pair whichever was set first; part 11's rule that it holds a region
+alone is this rule.
+
+**The right to block** is enforced where blocking happens, in the group's
+wait table (RC-12, built next in the same milestone story; until then
+nothing in core blocks on a notify, so nothing checks it), and an engine reads it to decide whether a guest's wait throws.
+`grcore_context_wait`, the host's park until a request arrives, is not that
+kind of blocking and does not need it.
+
+*Rejected:* refusing every attach without shared memory, which would take a
+private region away from a deterministic context that RC-15 already allows
+one.
 
 ## Word sizes and byte orders
 

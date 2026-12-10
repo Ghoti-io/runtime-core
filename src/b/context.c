@@ -124,7 +124,11 @@ static void scratch_install(
 GRCORE_Result grcore_context_create(GRCORE_Group * group,
     const GRCORE_Options * options, GRCORE_Context ** out_context) {
   if (group == NULL || out_context == NULL ||
-      (grcore_options_get_deterministic(options) && !group->seed_supplied)) {
+      (grcore_options_get_deterministic(options) && !group->seed_supplied) ||
+      /* Shared memory is written by another thread at times no fuel count
+       * names, so a deterministic context is never granted it (RC-13). */
+      (grcore_options_get_deterministic(options) &&
+          (grcore_options_get_capabilities(options) & GRCORE_CAPABILITY_SHARED_MEMORY) != 0)) {
     return GRCORE_ERR_INVALID;
   }
   const GRCORE_Allocator * a = group->allocator;
@@ -156,6 +160,7 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
   c->index_masking = grcore_options_get_index_masking(c->options);
   c->persistent_limit = grcore_options_get_persistent_limit(c->options);
   c->deterministic = grcore_options_get_deterministic(c->options);
+  c->capabilities = grcore_options_get_capabilities(c->options);
   c->persistent_free = UINT32_MAX;
   c->regions = NULL;
   c->nregions = 0;
@@ -459,4 +464,8 @@ bool grcore_context_index_masking(const GRCORE_Context * context) {
 
 bool grcore_context_deterministic(const GRCORE_Context * context) {
   return context != NULL && context->deterministic;
+}
+
+GRCORE_Capabilities grcore_context_capabilities(const GRCORE_Context * context) {
+  return context == NULL ? 0 : context->capabilities;
 }

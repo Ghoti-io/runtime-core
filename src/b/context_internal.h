@@ -238,6 +238,8 @@ struct GRCORE_Context {
   uint32_t persistent_free;
   uint32_t persistent_limit;
   bool deterministic; ///< From the options; fixed for the context's life (RC-15).
+  /** What the host granted (RC-13); fixed for the context's life. */
+  GRCORE_Capabilities capabilities;
   /** The shared regions this context has attached (RC-10, region.c); each
    *  holds one reference. Owner thread only. */
   struct GRCORE_Region ** regions;

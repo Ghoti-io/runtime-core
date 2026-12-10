@@ -50,6 +50,7 @@ struct GRCORE_Options {
   bool index_masking;
   uint32_t persistent_limit;
   bool deterministic;
+  GRCORE_Capabilities capabilities;
   Entry * entries;
   size_t count;
 };
@@ -76,6 +77,7 @@ GRCORE_Result grcore_options_create(
   o->index_masking = true;
   o->persistent_limit = GRCORE_PERSISTENT_LIMIT_DEFAULT;
   o->deterministic = false;
+  o->capabilities = 0;
   o->entries = NULL;
   o->count = 0;
   *out_options = o;
@@ -242,6 +244,7 @@ GRCORE_Result grcore_options_clone(const GRCORE_Options * source,
     o->index_masking = source->index_masking;
     o->persistent_limit = source->persistent_limit;
     o->deterministic = source->deterministic;
+    o->capabilities = source->capabilities;
     for (size_t i = 0; i < source->count; i++) {
       r = grcore_options_set_keyed(
           o, source->entries[i].key, source->entries[i].bytes,
@@ -267,4 +270,17 @@ GRCORE_Result grcore_options_set_deterministic(
 
 bool grcore_options_get_deterministic(const GRCORE_Options * options) {
   return options != NULL && options->deterministic;
+}
+
+GRCORE_Result grcore_options_set_capabilities(
+    GRCORE_Options * options, GRCORE_Capabilities capabilities) {
+  if (options == NULL || (capabilities & ~GRCORE_CAPABILITIES_ALL) != 0) {
+    return GRCORE_ERR_INVALID;
+  }
+  options->capabilities = capabilities;
+  return GRCORE_OK;
+}
+
+GRCORE_Capabilities grcore_options_get_capabilities(const GRCORE_Options * options) {
+  return options == NULL ? 0 : options->capabilities;
 }
