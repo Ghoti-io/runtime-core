@@ -67,6 +67,8 @@ struct GRCORE_Group {
   /** Bytes in flight between contexts (RC-32, charge.c), on the meter without
    *  its limit; touched only through `__atomic`. */
   GRCORE_ALIGN8 uint64_t in_flight;
+  /** Holds by kind (RC-33); touched only through `__atomic`. */
+  GRCORE_ALIGN8 uint64_t holds[GRCORE_GROUP_HOLD_KIND_COUNT];
 };
 
 /** Address space of `size` bytes (a multiple of the default page size) from

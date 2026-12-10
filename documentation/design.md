@@ -2340,6 +2340,21 @@ unconditionally (`grcore_counting_force`): no refusal is counted and no
 request is posted. `grcore_group_memory_in_flight` reports the total, and a
 group is not destroyed while it is non-zero.
 
+## B, part 9: what holds a group (RC-33)
+
+A group is destroyed by the host once nothing uses it, and destroy refuses
+while anything does. `grcore_group_busy` names the first reason in a fixed
+order: contexts, referenced ports, bytes charged with `grcore_group_charge`,
+live shared regions, bytes in flight between contexts, then the three kinds
+of hold. A host library takes a hold (`grcore_group_hold`) for something it
+keeps that names the group and must not outlive it: a data block retained
+past the context that made it, a program the group's contexts share, a task
+posted to run on one of them. Holds are counted per kind with atomics on any
+thread, and an unhold with none left is refused rather than wrapping. Destroy
+refuses exactly when `grcore_group_busy` is not idle, so the reason the host
+reads is the reason destroy acted on. It is a query, and like destroy it
+assumes the host has stopped taking new holds.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

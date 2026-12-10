@@ -86,13 +86,95 @@ GRCORE_API GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
  * @brief Destroys a group.
  *
  * @param group The group.
+ * Refused exactly when ::grcore_group_busy is not ::GRCORE_GROUP_IDLE; read
+ * it for the reason.
+ *
  * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL or a group that still
- *   has contexts, live ports (a port outlives its context for as long as
+ *   has a hold (::grcore_group_hold), contexts, live ports (a port outlives its context for as long as
  *   anyone holds a reference to it), bytes charged with
  *   grcore_group_charge() and not released, a live shared region, or bytes
  *   in flight between contexts (b/charge.h); the group is then unchanged.
  */
 GRCORE_API GRCORE_Result grcore_group_destroy(GRCORE_Group * group);
+
+/**
+ * @brief What may hold a group alive (RC-33).
+ *
+ * A host library takes a hold for something that names the group and must
+ * not outlive it: a data block retained past the context that made it, a
+ * program shared by the group's contexts, a task posted to run on one of
+ * them.
+ */
+typedef enum GRCORE_GroupHold {
+  GRCORE_GROUP_HOLD_DATA,    ///< A retained data block.
+  GRCORE_GROUP_HOLD_PROGRAM, ///< A shared program.
+  GRCORE_GROUP_HOLD_TASK,    ///< A posted task.
+  GRCORE_GROUP_HOLD_KIND_COUNT
+} GRCORE_GroupHold;
+
+/**
+ * @brief Why a group cannot be destroyed now: the first reason, in this
+ *   order.
+ */
+typedef enum GRCORE_GroupBusy {
+  GRCORE_GROUP_IDLE,             ///< Nothing: destroy would succeed.
+  GRCORE_GROUP_BUSY_CONTEXTS,    ///< A context of it exists.
+  GRCORE_GROUP_BUSY_PORTS,       ///< A port of it is referenced.
+  GRCORE_GROUP_BUSY_CHARGED,     ///< Bytes from grcore_group_charge().
+  GRCORE_GROUP_BUSY_REGIONS,     ///< A shared region of it lives.
+  GRCORE_GROUP_BUSY_IN_FLIGHT,   ///< Bytes in flight between contexts.
+  GRCORE_GROUP_BUSY_HOLD_DATA,   ///< A ::GRCORE_GROUP_HOLD_DATA hold.
+  GRCORE_GROUP_BUSY_HOLD_PROGRAM,///< A ::GRCORE_GROUP_HOLD_PROGRAM hold.
+  GRCORE_GROUP_BUSY_HOLD_TASK    ///< A ::GRCORE_GROUP_HOLD_TASK hold.
+} GRCORE_GroupBusy;
+
+/**
+ * @brief Takes a hold on the group. Any thread.
+ *
+ * @param group The group.
+ * @param kind What holds it.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL, a kind out of range,
+ *   or a count at its maximum.
+ */
+GRCORE_API GRCORE_Result grcore_group_hold(GRCORE_Group * group, GRCORE_GroupHold kind);
+
+/**
+ * @brief Gives back a hold taken with ::grcore_group_hold. Any thread.
+ *
+ * @param group The group.
+ * @param kind What held it.
+ * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL, a kind out of range,
+ *   or no hold of that kind; nothing changes then.
+ */
+GRCORE_API GRCORE_Result grcore_group_unhold(GRCORE_Group * group, GRCORE_GroupHold kind);
+
+/**
+ * @brief How many holds of a kind the group has.
+ *
+ * @param group The group.
+ * @param kind The kind.
+ * @return The count; zero for NULL or a kind out of range.
+ */
+GRCORE_API uint64_t grcore_group_hold_count(const GRCORE_Group * group, GRCORE_GroupHold kind);
+
+/**
+ * @brief Why ::grcore_group_destroy would refuse the group now. A query; it
+ *   changes nothing.
+ *
+ * @param group The group.
+ * @return The first reason in ::GRCORE_GroupBusy's order, or
+ *   ::GRCORE_GROUP_IDLE; ::GRCORE_GROUP_IDLE for NULL too.
+ */
+GRCORE_API GRCORE_GroupBusy grcore_group_busy(const GRCORE_Group * group);
+
+/**
+ * @brief A reason's name, for a diagnostic.
+ *
+ * @param busy The reason.
+ * @return A static string, such as "contexts"; "unknown" for a value out of
+ *   range.
+ */
+GRCORE_API const char * grcore_group_busy_name(GRCORE_GroupBusy busy);
 
 /**
  * @brief How many contexts the group has.

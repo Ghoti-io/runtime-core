@@ -62,6 +62,9 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   g->region_next_id = 0;
   g->region_bytes = 0;
   g->in_flight = 0;
+  for (size_t i = 0; i < GRCORE_GROUP_HOLD_KIND_COUNT; i++) {
+    g->holds[i] = 0;
+  }
   g->region_pages = pages == grcore_page_provider_default()
       ? grcore_region_pages_default()
       : NULL;
@@ -84,12 +87,90 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   return GRCORE_OK;
 }
 
+GRCORE_GroupBusy grcore_group_busy(const GRCORE_Group * group) {
+  if (group == NULL) {
+    return GRCORE_GROUP_IDLE;
+  }
+  if (grcore_group_context_count(group) != 0) {
+    return GRCORE_GROUP_BUSY_CONTEXTS;
+  }
+  if (grcore_group_port_count(group) != 0) {
+    return GRCORE_GROUP_BUSY_PORTS;
+  }
+  if (grcore_group_memory_charged(group) != 0) {
+    return GRCORE_GROUP_BUSY_CHARGED;
+  }
+  if (grcore_group_region_count(group) != 0) {
+    return GRCORE_GROUP_BUSY_REGIONS;
+  }
+  if (grcore_group_memory_in_flight(group) != 0) {
+    return GRCORE_GROUP_BUSY_IN_FLIGHT;
+  }
+  static const GRCORE_GroupBusy held[GRCORE_GROUP_HOLD_KIND_COUNT] = {
+      GRCORE_GROUP_BUSY_HOLD_DATA, GRCORE_GROUP_BUSY_HOLD_PROGRAM,
+      GRCORE_GROUP_BUSY_HOLD_TASK};
+  for (size_t i = 0; i < GRCORE_GROUP_HOLD_KIND_COUNT; i++) {
+    if (__atomic_load_n(&group->holds[i], __ATOMIC_ACQUIRE) != 0) {
+      return held[i];
+    }
+  }
+  return GRCORE_GROUP_IDLE;
+}
+
+const char * grcore_group_busy_name(GRCORE_GroupBusy busy) {
+  switch (busy) {
+  case GRCORE_GROUP_IDLE: return "idle";
+  case GRCORE_GROUP_BUSY_CONTEXTS: return "contexts";
+  case GRCORE_GROUP_BUSY_PORTS: return "ports";
+  case GRCORE_GROUP_BUSY_CHARGED: return "charged";
+  case GRCORE_GROUP_BUSY_REGIONS: return "regions";
+  case GRCORE_GROUP_BUSY_IN_FLIGHT: return "in flight";
+  case GRCORE_GROUP_BUSY_HOLD_DATA: return "data hold";
+  case GRCORE_GROUP_BUSY_HOLD_PROGRAM: return "program hold";
+  case GRCORE_GROUP_BUSY_HOLD_TASK: return "task hold";
+  }
+  return "unknown";
+}
+
+GRCORE_Result grcore_group_hold(GRCORE_Group * group, GRCORE_GroupHold kind) {
+  if (group == NULL || (unsigned)kind >= GRCORE_GROUP_HOLD_KIND_COUNT) {
+    return GRCORE_ERR_INVALID;
+  }
+  uint64_t now = __atomic_load_n(&group->holds[kind], __ATOMIC_RELAXED);
+  do {
+    if (now == UINT64_MAX) {
+      return GRCORE_ERR_INVALID;
+    }
+  } while (!__atomic_compare_exchange_n(&group->holds[kind], &now, now + 1u, 1,
+      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_group_unhold(GRCORE_Group * group, GRCORE_GroupHold kind) {
+  if (group == NULL || (unsigned)kind >= GRCORE_GROUP_HOLD_KIND_COUNT) {
+    return GRCORE_ERR_INVALID;
+  }
+  /* Never below zero, even racing other unholds: an unmatched unhold
+   * changes nothing. */
+  uint64_t now = __atomic_load_n(&group->holds[kind], __ATOMIC_RELAXED);
+  do {
+    if (now == 0) {
+      return GRCORE_ERR_INVALID;
+    }
+  } while (!__atomic_compare_exchange_n(&group->holds[kind], &now, now - 1u, 1,
+      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+  return GRCORE_OK;
+}
+
+uint64_t grcore_group_hold_count(const GRCORE_Group * group, GRCORE_GroupHold kind) {
+  if (group == NULL || (unsigned)kind >= GRCORE_GROUP_HOLD_KIND_COUNT) {
+    return 0;
+  }
+  return __atomic_load_n(&group->holds[kind], __ATOMIC_ACQUIRE);
+}
+
 GRCORE_Result grcore_group_destroy(GRCORE_Group * group) {
-  if (group == NULL || grcore_group_context_count(group) != 0 ||
-      grcore_group_port_count(group) != 0 ||
-      grcore_group_memory_charged(group) != 0 ||
-      grcore_group_memory_in_flight(group) != 0 ||
-      grcore_group_region_count(group) != 0) {
+  if (group == NULL || grcore_group_busy(group) != GRCORE_GROUP_IDLE) {
     return GRCORE_ERR_INVALID;
   }
   grcore_handles_table_destroy(&group->handles);
