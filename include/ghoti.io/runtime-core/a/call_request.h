@@ -87,7 +87,7 @@ typedef struct GRCORE_CallRequest {
   uint64_t callee;               ///< The callee: a value word of `callee_engine`'s encoding.
   const uint64_t * args;         ///< The arguments, value words of `callee_engine`'s encoding; may be NULL when `arg_count` is 0.
   size_t arg_count;              ///< How many.
-  uint64_t callback;             ///< The callback's registered id, kept in the record.
+  uint64_t callback;             ///< The callback's registered id, kept in the record; never ::GRCORE_CONTINUATION_STEP_FINISH.
   uint64_t continuation;         ///< The continuation index, below `UINT32_MAX`.
   const uint64_t * saved;        ///< The values the continuation needs, value words of the calling engine's encoding (the top frame's engine); may be NULL when `saved_count` is 0.
   size_t saved_count;            ///< How many.
@@ -113,6 +113,7 @@ typedef struct GRCORE_CallTarget {
  * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for NULL, a non-owner, an empty
  *   stack, a request already made and not yet taken or dropped, a callee
  *   engine not registered, a continuation index of `UINT32_MAX` or more, a
+ *   `callback` of ::GRCORE_CONTINUATION_STEP_FINISH (reserved, RC-43), a
  *   NULL array with a non-zero count, or more arguments or saved values than a
  *   frame can hold; ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_OOM when the copy
  *   cannot be allocated (past the memory reserve, or the allocator returned

@@ -89,10 +89,12 @@ GRCORE_Result grcore_stack_frame_kind(const GRCORE_Stack * stack,
   return GRCORE_OK;
 }
 
-GRCORE_Result grcore_continuation_push(GRCORE_Stack * stack,
-    GRCORE_EngineId engine, uint64_t callback, uint64_t continuation,
-    uint32_t step, const uint64_t * values, size_t value_count,
-    GRCORE_FrameRef * out_record) {
+/* Pushes a record above the top frame, which must be `engine`'s. A callback's
+ * record waits inside the callback's step, in continuation c; a step-finish
+ * record (RC-43) is outside any callback, its step in its slot alone. */
+static GRCORE_Result push_record(GRCORE_Stack * stack, GRCORE_EngineId engine,
+    uint64_t callback, uint64_t continuation, uint32_t step,
+    const uint64_t * values, size_t value_count, GRCORE_FrameRef * out_record) {
   GRCORE_FrameHeader below;
   if (out_record == NULL || !owned(stack) || stack->top == 0 ||
       (values == NULL && value_count != 0) || continuation >= UINT32_MAX ||
@@ -107,6 +109,7 @@ GRCORE_Result grcore_continuation_push(GRCORE_Stack * stack,
   if (r != GRCORE_OK) {
     return r;
   }
+  bool finish = callback == GRCORE_CONTINUATION_STEP_FINISH;
   /* The push wrote a guest frame with its slots zeroed; make it a record. The
    * identity is the continued operation's, and the callback position is the
    * callback's step with no poll made yet. */
@@ -115,11 +118,11 @@ GRCORE_Result grcore_continuation_push(GRCORE_Stack * stack,
   h.function = below.function;
   h.offset = below.offset;
   h.guest_function = 0; /* a record pairs with no compiled frame */
-  h.step = step;
+  h.step = finish ? 0u : step; /* outside a callback a position has no step */
   h.callback_poll = 0;
   h.callback_polls = 0;
-  h.in_callback = 1;
-  h.continuation = (uint32_t)continuation + 1u;
+  h.in_callback = finish ? 0 : 1;
+  h.continuation = finish ? 0u : (uint32_t)continuation + 1u;
   h.kind = GRCORE_FRAME_BOUNDARY;
   memcpy(stack->buffer + ref.offset, &h, sizeof h);
   set_slot(stack, ref.offset, REC_VERSION, GRCORE_CONTINUATION_VERSION);
@@ -132,6 +135,37 @@ GRCORE_Result grcore_continuation_push(GRCORE_Stack * stack,
     memcpy(slots_at(stack, ref.offset) + GRCORE_CONTINUATION_FIXED_SLOTS, values,
         8u * value_count);
   }
+  *out_record = ref;
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_continuation_push(GRCORE_Stack * stack,
+    GRCORE_EngineId engine, uint64_t callback, uint64_t continuation,
+    uint32_t step, const uint64_t * values, size_t value_count,
+    GRCORE_FrameRef * out_record) {
+  if (callback == GRCORE_CONTINUATION_STEP_FINISH) {
+    return GRCORE_ERR_INVALID; /* reserved: push_delivered's */
+  }
+  return push_record(stack, engine, callback, continuation, step, values,
+      value_count, out_record);
+}
+
+GRCORE_Result grcore_continuation_push_delivered(GRCORE_Stack * stack,
+    GRCORE_EngineId engine, uint32_t step, GRCORE_CalleeStatus status,
+    uint64_t word, const uint64_t * values, size_t value_count,
+    GRCORE_FrameRef * out_record) {
+  if (out_record == NULL ||
+      (status != GRCORE_CALLEE_RETURNED && status != GRCORE_CALLEE_RAISED)) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_FrameRef ref;
+  GRCORE_Result r = push_record(stack, engine, GRCORE_CONTINUATION_STEP_FINISH,
+      0, step, values, value_count, &ref);
+  if (r != GRCORE_OK) {
+    return r;
+  }
+  set_slot(stack, ref.offset, REC_DELIVERED, word);
+  set_slot(stack, ref.offset, REC_STATUS, (uint64_t)status);
   *out_record = ref;
   return GRCORE_OK;
 }
@@ -187,6 +221,8 @@ GRCORE_Result grcore_continuation_resume(GRCORE_Stack * stack,
   }
   uint32_t step = (uint32_t)slot(stack, record.offset, REC_STEP);
   uint32_t phase = h.continuation;
+  bool finish =
+      slot(stack, record.offset, REC_CALLBACK) == GRCORE_CONTINUATION_STEP_FINISH;
   if (grcore_stack_pop(stack) != GRCORE_OK) {
     return GRCORE_ERR_INTERNAL;
   }
@@ -200,6 +236,10 @@ GRCORE_Result grcore_continuation_resume(GRCORE_Stack * stack,
   if (grcore_stack_read_frame(stack, below, &b)) {
     if (b.kind == GRCORE_FRAME_BOUNDARY) {
       grcore_stack_enter_callback(stack, below, b.step, b.continuation);
+    } else if (finish) {
+      /* A step's finish (RC-43) runs outside any callback: its polls are the
+       * operation's own. */
+      grcore_stack_leave_callback(stack, below);
     } else {
       grcore_stack_enter_callback(stack, below, step, phase);
     }

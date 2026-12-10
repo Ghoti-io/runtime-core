@@ -650,6 +650,26 @@ it continues. The stack snapshot's blob is `RGSTK004`, and a restore checks a
 record's version, status and count, and that its header's position is the
 one its slots name.
 
+**A rebuilt frame finishes its step from a record (RC-43).** When compiled
+code leaves for the interpreter in the middle of an operation (a forced exit
+after a getter it called returned), the half of the step already run must not
+run again. The rebuilt frame names the step and the value to finish it with
+by a continuation record whose callback id is
+`GRCORE_CONTINUATION_STEP_FINISH`, pushed already delivered by
+`grcore_continuation_push_delivered`. The interpreter resumes it as it resumes
+a callback's record, but the frame below leaves any callback instead of
+entering a continuation, and the engine runs the step's finish once with the
+value (raising it at the operation when it was raised). The record is data on
+the guest stack like any other, so a pause, a migration, a snapshot or a
+limit unwind between the rebuild and the finish needs nothing new. A
+step-finish record's header is outside any callback (its step is in slot 3),
+and a restore checks it by that shape.
+
+**Rejected: a second structure for the delivery.** Everything the finish
+needs (step, outcome, value, saved values) is already a record's, and a
+record already crosses every boundary. A second structure would be a second
+protocol for the same resume.
+
 **A callback asks for guest code through a request core holds (AD-23,
 AD-28).** A callback calls `grcore_call_request` (the callee as a value of the
 engine that runs it, which may be another engine of the context, its

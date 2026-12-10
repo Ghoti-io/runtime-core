@@ -101,13 +101,16 @@ typedef struct GRCORE_FrameHeader {
   uint32_t reserved;    ///< Zero; pads the header to a whole number of slots.
 } GRCORE_FrameHeader;
 
-/** @brief Whether slot `index` of a frame holds a reference. A record's kinds
- *  are core's (a/continuation.h), never the engine's descriptor's. */
 /** @brief Enters a host callback at `step`, in its first body
  *  (`continuation` 0) or in continuation c (c + 1). The frame must be live and
  *  owned; every caller has checked both. */
 void grcore_stack_enter_callback(GRCORE_Stack * stack, GRCORE_FrameRef frame,
     uint32_t step, uint32_t continuation);
+
+/** @brief Leaves any host callback the frame was in: its callback state is
+ *  cleared, as ::grcore_stack_callback_end does, without that function's
+ *  checks (every caller has made them). */
+void grcore_stack_leave_callback(GRCORE_Stack * stack, GRCORE_FrameRef frame);
 
 /** @brief Forgets the call request (a/call_request.h); its words stay
  *  allocated for the next. */

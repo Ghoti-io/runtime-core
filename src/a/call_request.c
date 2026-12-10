@@ -59,6 +59,7 @@ GRCORE_Result grcore_call_request(
       request->callee_engine == 0 ||
       request->callee_engine > stack->engine_count ||
       request->continuation >= UINT32_MAX ||
+      request->callback == GRCORE_CONTINUATION_STEP_FINISH ||
       !counted(request->args, request->arg_count) ||
       !counted(request->saved, request->saved_count) ||
       request->arg_count > GRCORE_FRAME_MAX_SLOTS ||

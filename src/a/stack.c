@@ -454,8 +454,12 @@ GRCORE_Result grcore_stack_callback_end(GRCORE_Stack * stack, GRCORE_FrameRef fr
       h.kind != GRCORE_FRAME_GUEST) {
     return GRCORE_ERR_INVALID;
   }
-  memset(stack->buffer + frame.offset + CALLBACK_STATE_AT, 0, CALLBACK_STATE_BYTES);
+  grcore_stack_leave_callback(stack, frame);
   return GRCORE_OK;
+}
+
+void grcore_stack_leave_callback(GRCORE_Stack * stack, GRCORE_FrameRef frame) {
+  memset(stack->buffer + frame.offset + CALLBACK_STATE_AT, 0, CALLBACK_STATE_BYTES);
 }
 
 void grcore_stack_note_runtime_poll(GRCORE_Context * context) {
@@ -707,14 +711,23 @@ static GRCORE_Result guest_parse(const GRCORE_Stack * stack,
       }
       memcpy(fixed, b.bytes + (offset - GRCORE_STACK_BASE) + GRCORE_FRAME_HEADER,
           sizeof fixed);
-      /* The header's position is the one the slots name: the record's step,
-       * no poll yet, and the continuation it waits to run. */
+      /* The header's position is the one the slots name: a callback's
+       * record is inside the record's step, with no poll yet, in the
+       * continuation it waits to run; a step-finish record (RC-43) is
+       * outside any callback, delivered at its push, with index 0. */
+      bool finish = fixed[1] == GRCORE_CONTINUATION_STEP_FINISH;
       if (fixed[0] != GRCORE_CONTINUATION_VERSION ||
           fixed[4] > GRCORE_CALLEE_RAISED ||
           fixed[5] != h.slot_count - GRCORE_CONTINUATION_FIXED_SLOTS ||
-          h.in_callback != 1 || h.step != fixed[3] || h.callback_poll != 0 ||
-          h.callback_polls != 0 || fixed[2] >= UINT32_MAX ||
-          h.continuation != fixed[2] + 1u) {
+          fixed[3] > UINT32_MAX || h.callback_poll != 0 ||
+          h.callback_polls != 0) {
+        return GRCORE_ERR_CORRUPT;
+      }
+      if (finish ? (h.in_callback != 0 || fixed[2] != 0 ||
+                       fixed[4] == GRCORE_CALLEE_RUNNING)
+                 : (h.in_callback != 1 || h.step != fixed[3] ||
+                       fixed[2] >= UINT32_MAX ||
+                       h.continuation != fixed[2] + 1u)) {
         return GRCORE_ERR_CORRUPT;
       }
     }

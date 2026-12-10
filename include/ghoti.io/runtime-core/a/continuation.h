@@ -84,6 +84,18 @@
  * A limit unwind (fuel, memory, terminate) pops a record like any frame and
  * runs no continuation. A record cannot outlive the frame it continues.
  *
+ * **A step's finish (RC-43).** A frame rebuilt for the interpreter in the middle
+ * of an operation (a compiled frame's forced exit after the first half of a
+ * dispatch step ran, a getter called) names the step and the value to deliver
+ * there with a record whose callback id is ::GRCORE_CONTINUATION_STEP_FINISH,
+ * pushed already delivered by ::grcore_continuation_push_delivered. The
+ * interpreter, finding it above a frame it is about to dispatch, reads it,
+ * roots its values and resumes it as in step 4; the frame below leaves any
+ * callback it was in, and the engine runs the step's finish once with the
+ * delivered value (raising it at the operation when it was
+ * ::GRCORE_CALLEE_RAISED). So the first half never runs twice, across a pause,
+ * a migration or a snapshot between the rebuild and the finish.
+ *
  * A continuation that itself returns `PENDING` pushes a new record above the
  * frame below, as in step 1. A callee that has no guest frame (a native, or a
  * callable instance) is called by the engine with the record on top, and if
@@ -111,6 +123,11 @@ typedef enum {
 
 /** @brief The record format this version writes and reads. */
 #define GRCORE_CONTINUATION_VERSION 1u
+
+/** @brief The callback id of a step-finish record (RC-43): no callback; the
+ *  frame below finishes the record's dispatch step with the delivered value.
+ *  No callback may be registered or requested with it. */
+#define GRCORE_CONTINUATION_STEP_FINISH UINT64_MAX
 
 /** @brief The record's fixed slots, before the saved values. */
 #define GRCORE_CONTINUATION_FIXED_SLOTS 7u
@@ -165,13 +182,45 @@ GRCORE_API GRCORE_Result grcore_stack_frame_kind(const GRCORE_Stack * stack,
  * @param out_record Receives the record. Written only on success.
  * @return ::GRCORE_OK; ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_OOM as
  *   ::grcore_stack_push; ::GRCORE_ERR_INVALID for a NULL argument, a
- *   non-owner, an empty stack, a top frame of another engine, or more values
- *   than a frame can hold. A failure pushes nothing.
+ *   non-owner, an empty stack, a top frame of another engine, a `callback` of
+ *   ::GRCORE_CONTINUATION_STEP_FINISH, or more values than a frame can hold.
+ *   A failure pushes nothing.
  */
 GRCORE_API GRCORE_Result grcore_continuation_push(GRCORE_Stack * stack,
     GRCORE_EngineId engine, uint64_t callback, uint64_t continuation,
     uint32_t step, const uint64_t * values, size_t value_count,
     GRCORE_FrameRef * out_record);
+
+/**
+ * @brief Names the dispatch step a rebuilt frame finishes, and the value it
+ *   finishes with (RC-43): pushes a step-finish record, already delivered,
+ *   above the frame.
+ *
+ * The top frame must be `engine`'s: the frame rebuilt for the interpreter.
+ * The record's callback id is ::GRCORE_CONTINUATION_STEP_FINISH, its
+ * continuation index 0, its poll identity the frame's, and its callback
+ * position outside any callback (all zero; `step` is the record's slot 3, which
+ * ::grcore_continuation_read gives). ::grcore_continuation_read and
+ * ::grcore_continuation_value read it, and ::grcore_continuation_resume pops
+ * it, leaving the frame below outside any callback.
+ *
+ * @param stack The stack. The caller must own its context.
+ * @param engine The engine whose frame was rebuilt.
+ * @param step The dispatch step whose finish runs.
+ * @param status ::GRCORE_CALLEE_RETURNED (finish with `word`) or
+ *   ::GRCORE_CALLEE_RAISED (raise `word` at the operation).
+ * @param word The value, as a value word of `engine`'s encoding.
+ * @param values Saved values the finish needs; may be NULL when
+ *   `value_count` is 0.
+ * @param value_count How many.
+ * @param out_record Receives the record. Written only on success.
+ * @return As ::grcore_continuation_push; ::GRCORE_ERR_INVALID also for a
+ *   `status` that is not returned or raised.
+ */
+GRCORE_API GRCORE_Result grcore_continuation_push_delivered(
+    GRCORE_Stack * stack, GRCORE_EngineId engine, uint32_t step,
+    GRCORE_CalleeStatus status, uint64_t word, const uint64_t * values,
+    size_t value_count, GRCORE_FrameRef * out_record);
 
 /**
  * @brief A record's fixed fields.
@@ -219,8 +268,9 @@ GRCORE_API GRCORE_Result grcore_continuation_deliver(GRCORE_Stack * stack,
  * The record must be the top frame and delivered to. Its values die with it:
  * read them first and root them. The frame below has its callback poll index
  * restarted and enters the record's continuation c (its callback position is
- * the record's step, poll index 0, `continuation` c + 1); a record below, of
- * a chain, keeps its own step and continuation. The frame below is returned.
+ * the record's step, poll index 0, `continuation` c + 1), or, for a
+ * step-finish record, leaves any callback it was in; a record below, of a
+ * chain, keeps its own step and continuation. The frame below is returned.
  *
  * @param stack The stack. The caller must own its context.
  * @param record The record.
