@@ -243,6 +243,9 @@ TEST(ARoots, ASourceFromAnotherLibraryIsEnumeratedAfterAs) {
   push_numbered(w.stack, w.beta, 1, 1);
   static const GRCORE_RootSource extra = GRCORE_ROOT_SOURCE_INIT("extra",
       [](GRCORE_Context *, void * value, const GRCORE_RootVisitor * visitor) {
+        if (visitor->slot == nullptr) {
+          return; // the contract: a NULL member is skipped
+        }
         visitor->slot(visitor->user, static_cast<uint64_t *>(value));
       });
   uint64_t held = 777;
@@ -322,6 +325,9 @@ uint64_t g_hook_word = 0x990;
  * back what it found, as the contract says. */
 void two_encoding_hook(GRCORE_Context * context, const GRCORE_AbstractFrame *,
     const GRCORE_RootVisitor * visitor) {
+  if (visitor->slot == nullptr) {
+    return; // the contract: a NULL member is skipped
+  }
   const GRCORE_ValueCodec * found = grcore_context_root_codec(context);
   visitor->slot(visitor->user, &g_hook_word);
   EXPECT_EQ(grcore_context_set_root_codec(context, &kEncHook), GRCORE_OK);
@@ -351,6 +357,9 @@ const GRCORE_EngineDescriptor kUncoded = GRCORE_ENGINE_DESCRIPTOR_INIT(
 uint64_t g_after_word = 0x770;
 void after_enumerate(
     GRCORE_Context *, void *, const GRCORE_RootVisitor * visitor) {
+  if (visitor->slot == nullptr) {
+    return; // the contract: a NULL member is skipped
+  }
   visitor->slot(visitor->user, &g_after_word);
 }
 const GRCORE_RootSource kAfter =

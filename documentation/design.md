@@ -2335,6 +2335,40 @@ builds a provider. A separate struct set on the group leaves those users
 alone, and is where the decision is made anyway: the group is what uses the
 provider.
 
+### Reaching a region's bytes (RC-11)
+
+Two threads may read and write one region at once, so a plain C access to its
+bytes is a data race, which C makes undefined, and the compiler may split,
+merge or repeat it. Every access goes through `b/shared.h` instead, and that
+module is the only code that touches a region's bytes; an engine, a host
+function or another library calls it rather than dereferencing
+`grcore_region_data`.
+
+A guest's ordinary access (a typed-array element, a Wasm load or store on
+shared memory) is a relaxed access of the element's width: another thread sees
+the element's old value or its new one, never a mix, and no other ordering is
+promised. That is what ECMA-262's memory model calls an Unordered access on a
+shared buffer and what the WebAssembly threads proposal gives a non-atomic
+access to shared memory: both forbid a torn read of an aligned element and
+promise nothing more. Bulk operations (`TypedArray.prototype.set`,
+`copyWithin`, `fill`, `memory.copy`, `memory.fill`) are the same accesses one
+element at a time, so they never tear an element either. A copy whose ranges
+overlap gives `memmove`'s result, by choosing its direction from the
+addresses; a guest that writes the same bytes from another thread during the
+copy sees each element come out whole, in an order it cannot rely on, which
+is all either specification allows it to see.
+
+The accesses are cutil's fixed-width atomics, and cutil does not build on a
+target where 1, 2, 4 and 8-byte atomics are not always lock-free, so neither
+does a shared region. Bounds and alignment are the caller's to check: the
+caller has the length it read with acquire ordering and knows the alignment
+its language demands, and this is the interpreter's hot path, which a JIT will
+replace with the same instructions in line.
+
+**Rejected: `memcpy` for bulk copies.** It is faster, but it is free to copy a
+byte at a time or to read a word twice, so another thread could see half an
+element, which both specifications forbid.
+
 ## B, part 8: external charges and charges that move (RC-22, RC-32)
 
 Memory a host library holds for a context outside the context's allocator

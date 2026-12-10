@@ -394,6 +394,9 @@ struct FrameRoots {
 void frame_roots_enumerate(
     GRCORE_Context *, void * value, const GRCORE_RootVisitor * visitor) {
   auto * f = static_cast<FrameRoots *>(value);
+  if (visitor->slot == nullptr) {
+    return; // the contract: a NULL member is skipped
+  }
   for (size_t i = 0; i < f->count; i++) {
     visitor->slot(visitor->user, &f->slots[i]);
   }
