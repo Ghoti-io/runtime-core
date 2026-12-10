@@ -290,7 +290,7 @@ GRCORE_Result grcore_context_snapshot(GRCORE_Context * context,
           context->config != GRCORE_CONFIG_PARKED_OUTSIDE) ||
       context->fuel_scope_count != 0 || context->nested != 0 ||
       context->persistent_live != 0 || context->nregions != 0 ||
-      context->recorder_mode != GRCORE_RECORDER_OFF) {
+      context->recorder_mode != GRCORE_RECORDER_OFF || grcore_wait_outstanding(context)) {
     /* A live persistent handle (RC-6) names a value of the heap a restore
      * would replace, so it refuses the snapshot as it refuses a restore; an
      * attached shared region (RC-10) is no one context's state to save. */
@@ -440,7 +440,7 @@ GRCORE_Result grcore_context_restore(GRCORE_Context * context,
       /* And for the same reason what its own persistent table holds (RC-6);
        * shared memory (RC-10) is no one context's state to replace. */
       context->persistent_live != 0 || context->nregions != 0 ||
-      context->recorder_mode != GRCORE_RECORDER_OFF) {
+      context->recorder_mode != GRCORE_RECORDER_OFF || grcore_wait_outstanding(context)) {
     return GRCORE_ERR_INVALID;
   }
   /* The key set must be the snapshot's, exactly: a blob with no key on this

@@ -65,6 +65,8 @@ static void begin_run(GRCORE_Context * c) {
  * the next run on a reused context. (One posted before that run starts is the
  * host arming it, and stays.) */
 static void end_run(GRCORE_Context * c) {
+  /* A wait a request interrupted belonged to this run's guest (RC-12). */
+  grcore_wait_end_run(c);
   c->config = GRCORE_CONFIG_PARKED_OUTSIDE;
   c->entry = NULL;
   c->entry_state = NULL;

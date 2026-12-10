@@ -34,9 +34,11 @@
 
 #include "context_internal.h"
 #include "group_internal.h"
+#include "wait_internal.h"
 
 /* The definitions take their export attribute from the declarations. */
 #include <ghoti.io/runtime-core/b/region.h>
+#include <ghoti.io/runtime-core/b/shared.h>
 
 #include <string.h>
 
@@ -59,6 +61,10 @@ struct GRCORE_Region {
   const GRCORE_RegionPages * pages;
   GRCORE_RegionReleaseFn release;
   void * user;
+  /** Its waiters, oldest first, of every offset (RC-12, wait.c); under
+   *  `mutex`, which is the waiter list's critical section. */
+  GRCORE_WaitNode * wait_head;
+  GRCORE_WaitNode * wait_tail;
   GCU_MUTEX_T mutex;
 };
 
@@ -434,7 +440,9 @@ GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
 
 GRCORE_Result grcore_context_region_detach(GRCORE_Context * context,
     GRCORE_Region * region) {
-  if (!context_ok(context) || region == NULL) {
+  /* An interrupted wait is queued on the region by the membership this would
+   * end (RC-12): it is abandoned or continued first. */
+  if (!context_ok(context) || region == NULL || grcore_wait_on_region(context, region)) {
     return GRCORE_ERR_INVALID;
   }
   for (size_t i = 0; i < context->nregions; i++) {
@@ -462,6 +470,108 @@ void grcore_context_regions_free(GRCORE_Context * context) {
   a->free_fn(a->ctx, context->regions);
   context->regions = NULL;
   context->regions_cap = 0;
+}
+
+GRCORE_Result grcore_region_wait_enqueue(GRCORE_Region * region,
+    GRCORE_WaitNode * node, size_t width, uint64_t expected, bool * out_equal) {
+  GCU_MUTEX_LOCK(region->mutex);
+  size_t length = __atomic_load_n(&region->length, __ATOMIC_ACQUIRE);
+  if (node->offset > length || length - node->offset < width) {
+    GCU_MUTEX_UNLOCK(region->mutex);
+    return GRCORE_ERR_INVALID;
+  }
+  const unsigned char * at = region->base + node->offset;
+  uint64_t value = width == 4
+      ? grcore_shared_atomic_load_u32((const uint32_t *)(const void *)at)
+      : grcore_shared_atomic_load_u64((const uint64_t *)(const void *)at);
+  uint64_t want = width == 4 ? (expected & UINT32_MAX) : expected;
+  *out_equal = value == want;
+  grcore_wait_point(GRCORE_WAIT_POINT_CHECKED, node);
+  if (*out_equal) {
+    node->qnext = NULL;
+    node->qprev = region->wait_tail;
+    if (region->wait_tail != NULL) {
+      region->wait_tail->qnext = node;
+    } else {
+      region->wait_head = node;
+    }
+    region->wait_tail = node;
+    __atomic_store_n(&node->state, GRCORE_WAIT_NODE_QUEUED, __ATOMIC_RELEASE);
+  }
+  GCU_MUTEX_UNLOCK(region->mutex);
+  return GRCORE_OK;
+}
+
+/* Takes `node` off the queue. The region's mutex is held. */
+static void unlink_waiter(GRCORE_Region * region, GRCORE_WaitNode * node) {
+  if (node->qprev != NULL) {
+    node->qprev->qnext = node->qnext;
+  } else {
+    region->wait_head = node->qnext;
+  }
+  if (node->qnext != NULL) {
+    node->qnext->qprev = node->qprev;
+  } else {
+    region->wait_tail = node->qprev;
+  }
+  node->qprev = NULL;
+  node->qnext = NULL;
+}
+
+bool grcore_region_wait_dequeue(GRCORE_Region * region, GRCORE_WaitNode * node) {
+  GCU_MUTEX_LOCK(region->mutex);
+  bool queued = __atomic_load_n(&node->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_QUEUED;
+  if (queued) {
+    unlink_waiter(region, node);
+    __atomic_store_n(&node->state, GRCORE_WAIT_NODE_IDLE, __ATOMIC_RELEASE);
+  }
+  GCU_MUTEX_UNLOCK(region->mutex);
+  return queued;
+}
+
+GRCORE_Result grcore_region_notify(GRCORE_Region * region,
+    size_t offset, size_t count, size_t * out_woken) {
+  if (region == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  size_t woken = 0;
+  GCU_MUTEX_LOCK(region->mutex);
+  GRCORE_WaitNode * n = region->wait_head;
+  while (n != NULL && woken < count) {
+    GRCORE_WaitNode * next = n->qnext;
+    if (n->offset == offset) {
+      unlink_waiter(region, n);
+      /* Before the wake, so that a waiter that sees its port's condition
+       * signalled sees the state too. The port is alive: its context takes
+       * its nodes off this queue, under this mutex, before it lets it go. */
+      __atomic_store_n(&n->state, GRCORE_WAIT_NODE_NOTIFIED, __ATOMIC_RELEASE);
+      if (n->async) {
+        grcore_port_wait_resolve(n->port, n);
+      } else {
+        grcore_port_wait_wake(n->port, n);
+      }
+      woken++;
+    }
+    n = next;
+  }
+  GCU_MUTEX_UNLOCK(region->mutex);
+  if (out_woken != NULL) {
+    *out_woken = woken;
+  }
+  return GRCORE_OK;
+}
+
+size_t grcore_region_waiters(GRCORE_Region * region, size_t offset) {
+  if (region == NULL) {
+    return 0;
+  }
+  size_t count = 0;
+  GCU_MUTEX_LOCK(region->mutex);
+  for (const GRCORE_WaitNode * n = region->wait_head; n != NULL; n = n->qnext) {
+    count += n->offset == offset;
+  }
+  GCU_MUTEX_UNLOCK(region->mutex);
+  return count;
 }
 
 /* The region pages of the default provider: PROT_NONE then mprotect, or

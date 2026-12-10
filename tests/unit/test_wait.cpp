@@ -1,0 +1,888 @@
+/**
+ * @file
+ *
+ * The wait table (RC-12, b/wait.h): blocking waits, notify, waits a request
+ * interrupts and a pause outlasts, asynchronous waits, their refusals and
+ * teardown, lost-wakeup stress, and record and replay.
+ *
+ * Copyright 2026 by Corey Pennycuff
+ */
+
+#include "test_helpers.h"
+
+#include "../../src/b/context_internal.h"
+
+#include <ghoti.io/runtime-core/b/recorder.h>
+#include <ghoti.io/runtime-core/b/region.h>
+#include <ghoti.io/runtime-core/b/seeds.h>
+#include <ghoti.io/runtime-core/b/shared.h>
+#include <ghoti.io/runtime-core/b/snapshot.h>
+#include <ghoti.io/runtime-core/b/wait.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace {
+
+constexpr GRCORE_Capabilities kAll = GRCORE_CAPABILITY_SHARED_MEMORY | GRCORE_CAPABILITY_BLOCK;
+
+struct World {
+  GRCORE_Group * g = nullptr;
+  GRCORE_Region * r = nullptr;
+  explicit World(const GRCORE_Allocator * allocator = nullptr) {
+    EXPECT_EQ(grcore_group_create(allocator, nullptr, &g), GRCORE_OK);
+    EXPECT_EQ(grcore_group_seed(g, 7), GRCORE_OK);
+    EXPECT_EQ(grcore_region_create(g, 64, 64, &r), GRCORE_OK);
+  }
+  ~World() {
+    grcore_region_release(r);
+    EXPECT_EQ(grcore_group_destroy(g), GRCORE_OK);
+  }
+  uint32_t * word(size_t offset) const {
+    return reinterpret_cast<uint32_t *>(static_cast<unsigned char *>(grcore_region_data(r)) + offset);
+  }
+  void store(size_t offset, uint32_t v) const { grcore_shared_atomic_store_u32(word(offset), v); }
+};
+
+GRCORE_Context * make(World & w, GRCORE_Capabilities caps, bool deterministic = false,
+    bool attach = true) {
+  GRCORE_Options * o = nullptr;
+  EXPECT_EQ(grcore_options_create(nullptr, &o), GRCORE_OK);
+  EXPECT_EQ(grcore_options_set_capabilities(o, caps), GRCORE_OK);
+  EXPECT_EQ(grcore_options_set_deterministic(o, deterministic), GRCORE_OK);
+  GRCORE_Context * c = nullptr;
+  EXPECT_EQ(grcore_context_create(w.g, o, &c), GRCORE_OK);
+  grcore_options_destroy(o);
+  if (attach) {
+    EXPECT_EQ(grcore_context_region_attach(c, w.r), GRCORE_OK);
+  }
+  return c;
+}
+
+/* Waits (bounded) until `n` waiters are queued at `offset`. */
+bool queued(World & w, size_t offset, size_t n) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (grcore_region_waiters(w.r, offset) != n) {
+    if (std::chrono::steady_clock::now() > until) {
+      return false;
+    }
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+/* Runs `body` as the guest of `c` on a thread of its own; the context comes
+ * back to the calling thread when it is joined. */
+struct Agent {
+  GRCORE_Context * c;
+  Fn fn;
+  GRCORE_Result result = GRCORE_ERR_INTERNAL;
+  GRCORE_Outcome outcome = GRCORE_OUTCOME_FINISHED;
+  std::thread t;
+  Agent(GRCORE_Context * ctx, std::function<GRCORE_Step(GRCORE_Context *)> body)
+      : c(ctx), fn{std::move(body)} {
+    EXPECT_EQ(grcore_context_release(c), GRCORE_OK);
+    t = std::thread([this] {
+      EXPECT_EQ(grcore_context_acquire(c), GRCORE_OK);
+      result = grcore_run(c, fn_entry, &fn, &outcome);
+      EXPECT_EQ(grcore_context_release(c), GRCORE_OK);
+    });
+  }
+  void join() {
+    t.join();
+    EXPECT_EQ(grcore_context_acquire(c), GRCORE_OK);
+  }
+};
+
+} // namespace
+
+TEST(Wait, TheRefusalsQueueNothing) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Context * no_block = make(w, GRCORE_CAPABILITY_SHARED_MEMORY);
+  GRCORE_Region * other = nullptr;
+  ASSERT_EQ(grcore_region_create(w.g, 64, 64, &other), GRCORE_OK);
+  GRCORE_WaitOutcome out;
+  // Outside a run.
+  EXPECT_EQ(grcore_wait(c, w.r, 0, 4, 0, 0, &out), GRCORE_ERR_INVALID);
+  Fn fn{[&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, other, 0, 4, 0, 0, &out), GRCORE_ERR_INVALID) << "not attached";
+    EXPECT_EQ(grcore_wait(ctx, w.r, 2, 4, 0, 0, &out), GRCORE_ERR_INVALID) << "misaligned";
+    EXPECT_EQ(grcore_wait(ctx, w.r, 4, 8, 0, 0, &out), GRCORE_ERR_INVALID) << "misaligned for 8";
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 2, 0, 0, &out), GRCORE_ERR_INVALID) << "width";
+    EXPECT_EQ(grcore_wait(ctx, w.r, 64, 4, 0, 0, &out), GRCORE_ERR_INVALID) << "past the length";
+    EXPECT_EQ(grcore_wait(ctx, w.r, 60, 8, 0, 0, &out), GRCORE_ERR_INVALID) << "straddles the end";
+    EXPECT_EQ(grcore_wait(ctx, nullptr, 0, 4, 0, 0, &out), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 0, nullptr), GRCORE_ERR_INVALID);
+    uint64_t token = 0;
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 0, 4, 0, GRCORE_REQUEST_FUEL, &out, &token), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 0, 4, 0, GRCORE_REQUEST_MEMORY, &out, &token), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 0, 4, 0, 40, &out, &token), GRCORE_ERR_INVALID) << "undefined kind";
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 1, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_wait_async(ctx, other, 0, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_ERR_INVALID);
+    size_t woken = 0;
+    EXPECT_EQ(grcore_wait_notify(ctx, other, 0, 1, &woken), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_wait_notify(ctx, w.r, 64, 1, &woken), GRCORE_ERR_INVALID);
+    EXPECT_EQ(grcore_wait_continue(ctx, 0, &out), GRCORE_ERR_INVALID) << "nothing interrupted";
+    bool notified = false;
+    EXPECT_EQ(grcore_wait_async_cancel(ctx, 99, &notified), GRCORE_ERR_INVALID);
+    EXPECT_FALSE(grcore_wait_async_take(ctx, &token));
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+  Fn nb{[&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 0, &out), GRCORE_ERR_INVALID) << "no BLOCK";
+    uint64_t token = 0;
+    // waitAsync does not block, so it needs no capability.
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 0, 4, 1, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_OK);
+    EXPECT_EQ(out, GRCORE_WAIT_NOT_EQUAL);
+    return GRCORE_STEP_FINISHED;
+  }};
+  ASSERT_EQ(grcore_run(no_block, fn_entry, &nb, &o), GRCORE_OK);
+  EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u);
+  EXPECT_EQ(grcore_region_notify(nullptr, 0, 1, nullptr), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_region_waiters(nullptr, 0), 0u);
+  grcore_region_release(other);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(no_block), GRCORE_OK);
+}
+
+TEST(Wait, NotEqualAndTimedOutLeaveNothingQueued) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  w.store(8, 5);
+  GRCORE_WaitOutcome a = GRCORE_WAIT_OK;
+  GRCORE_WaitOutcome b = GRCORE_WAIT_OK;
+  GRCORE_WaitOutcome c64 = GRCORE_WAIT_OK;
+  GRCORE_WaitOutcome d64 = GRCORE_WAIT_OK;
+  std::chrono::steady_clock::duration took{};
+  Fn fn{[&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 4, 4, GRCORE_UNLIMITED, &a), GRCORE_OK);
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 4, 5 | (UINT64_C(1) << 40), 20000000, &b), GRCORE_OK)
+        << "a 4-byte wait compares the low 32 bits";
+    took = std::chrono::steady_clock::now() - start;
+    // An 8-byte word: offset 8 holds 5 and offset 12 holds 0.
+    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 8, 5 | (UINT64_C(1) << 32), 0, &c64), GRCORE_OK);
+    // And with offset 12 holding 1, the whole word is equal.
+    w.store(12, 1);
+    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 8, 5 | (UINT64_C(1) << 32), 0, &d64), GRCORE_OK);
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+  EXPECT_EQ(a, GRCORE_WAIT_NOT_EQUAL);
+  EXPECT_EQ(b, GRCORE_WAIT_TIMED_OUT);
+  EXPECT_GE(took, std::chrono::milliseconds(15));
+  EXPECT_EQ(c64, GRCORE_WAIT_NOT_EQUAL) << "the high half is compared too";
+  EXPECT_EQ(d64, GRCORE_WAIT_TIMED_OUT) << "all 64 bits equal";
+  EXPECT_EQ(grcore_region_waiters(w.r, 8), 0u);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, ANotifyWakesWaitersOldestFirstAndCountsThem) {
+  World w;
+  constexpr int kN = 3;
+  std::vector<GRCORE_Context *> cs;
+  std::vector<std::unique_ptr<Agent>> agents;
+  std::mutex m;
+  std::vector<int> order;
+  std::vector<GRCORE_WaitOutcome> outs(kN, GRCORE_WAIT_REQUEST);
+  for (int i = 0; i < kN; i++) {
+    cs.push_back(make(w, kAll));
+    agents.push_back(std::make_unique<Agent>(cs[static_cast<size_t>(i)], [&, i](GRCORE_Context * ctx) {
+      EXPECT_EQ(grcore_wait(ctx, w.r, 16, 4, 0, GRCORE_UNLIMITED, &outs[static_cast<size_t>(i)]), GRCORE_OK);
+      std::lock_guard<std::mutex> lock(m);
+      order.push_back(i);
+      return GRCORE_STEP_FINISHED;
+    }));
+    // Queue them one at a time, so that their order is known.
+    ASSERT_TRUE(queued(w, 16, static_cast<size_t>(i) + 1));
+  }
+  size_t woken = 99;
+  EXPECT_EQ(grcore_region_notify(w.r, 20, GRCORE_NOTIFY_ALL, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 0u) << "another offset";
+  EXPECT_EQ(grcore_region_notify(w.r, 16, 0, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 0u) << "a count of zero";
+  EXPECT_EQ(grcore_region_notify(w.r, 16, 1, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 1u);
+  ASSERT_TRUE(queued(w, 16, 2));
+  agents[0]->join();
+  EXPECT_EQ(grcore_region_notify(w.r, 16, GRCORE_NOTIFY_ALL, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 2u);
+  for (int i = 1; i < kN; i++) {
+    agents[static_cast<size_t>(i)]->join();
+  }
+  EXPECT_EQ(order.front(), 0) << "the oldest first";
+  for (int i = 0; i < kN; i++) {
+    EXPECT_EQ(outs[static_cast<size_t>(i)], GRCORE_WAIT_OK) << i;
+    EXPECT_EQ(agents[static_cast<size_t>(i)]->result, GRCORE_OK);
+    ASSERT_EQ(grcore_context_destroy(cs[static_cast<size_t>(i)]), GRCORE_OK);
+  }
+  EXPECT_EQ(grcore_region_notify(w.r, 16, GRCORE_NOTIFY_ALL, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 0u);
+}
+
+TEST(Wait, TerminateStopsAWaiterWithNoTimeoutAndItsPlaceIsGivenUp) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(c, &port), GRCORE_OK);
+  GRCORE_WaitOutcome out = GRCORE_WAIT_OK;
+  GRCORE_Verdict verdict = GRCORE_VERDICT_CONTINUE;
+  Agent a(c, [&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, GRCORE_UNLIMITED, &out), GRCORE_OK);
+    verdict = GRCORE_POLL(ctx);
+    return verdict == GRCORE_VERDICT_UNWIND ? GRCORE_STEP_UNWOUND : GRCORE_STEP_FINISHED;
+  });
+  ASSERT_TRUE(queued(w, 0, 1));
+  EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_TERMINATE), GRCORE_OK);
+  a.join();
+  EXPECT_EQ(out, GRCORE_WAIT_REQUEST);
+  EXPECT_EQ(verdict, GRCORE_VERDICT_UNWIND);
+  EXPECT_NE(a.result, GRCORE_OK);
+  EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u) << "the run's end gave its place up";
+  size_t woken = 9;
+  EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 0u);
+  grcore_port_release(port);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, APausedWaiterKeepsItsPlaceAndANotifyWhilePausedIsCounted) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(c, &port), GRCORE_OK);
+  int phase = 0;
+  GRCORE_WaitOutcome first = GRCORE_WAIT_OK;
+  GRCORE_WaitOutcome second = GRCORE_WAIT_REQUEST;
+  GRCORE_Result detach = GRCORE_OK;
+  GRCORE_Result snap = GRCORE_OK;
+  std::atomic<int> step{0};
+  Fn fn{[&](GRCORE_Context * ctx) {
+    if (phase == 0) {
+      phase = 1;
+      EXPECT_EQ(grcore_wait(ctx, w.r, 4, 4, 0, GRCORE_UNLIMITED, &first), GRCORE_OK);
+      GRCORE_WaitOutcome again;
+      EXPECT_EQ(grcore_wait(ctx, w.r, 8, 4, 0, 0, &again), GRCORE_ERR_INVALID)
+          << "one wait at a time: the interrupted one is continued or abandoned";
+      EXPECT_EQ(grcore_region_waiters(w.r, 8), 0u);
+      EXPECT_EQ(GRCORE_POLL(ctx), GRCORE_VERDICT_PAUSE);
+      return GRCORE_STEP_PAUSED;
+    }
+    EXPECT_EQ(grcore_wait_continue(ctx, 0, &second), GRCORE_OK);
+    return GRCORE_STEP_FINISHED;
+  }};
+  ASSERT_EQ(grcore_context_release(c), GRCORE_OK);
+  std::thread t([&] {
+    EXPECT_EQ(grcore_context_acquire(c), GRCORE_OK);
+    GRCORE_Outcome o;
+    EXPECT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    EXPECT_EQ(o, GRCORE_OUTCOME_PAUSED);
+    // Paused, with the wait still queued: the region cannot be let go of
+    // and the context cannot be saved.
+    detach = grcore_context_region_detach(c, w.r);
+    GRCORE_Snapshot * s = nullptr;
+    snap = grcore_context_snapshot(c, nullptr, &s);
+    step = 1;
+    while (step.load() != 2) {
+      std::this_thread::yield();
+    }
+    EXPECT_EQ(grcore_resume(c, &o), GRCORE_OK);
+    EXPECT_EQ(o, GRCORE_OUTCOME_FINISHED);
+    EXPECT_EQ(grcore_context_release(c), GRCORE_OK);
+  });
+  ASSERT_TRUE(queued(w, 4, 1));
+  EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+  while (step.load() != 1) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(grcore_region_waiters(w.r, 4), 1u) << "still queued while paused";
+  size_t woken = 0;
+  EXPECT_EQ(grcore_region_notify(w.r, 4, GRCORE_NOTIFY_ALL, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 1u) << "the paused waiter is counted";
+  step = 2;
+  t.join();
+  ASSERT_EQ(grcore_context_acquire(c), GRCORE_OK);
+  EXPECT_EQ(first, GRCORE_WAIT_REQUEST);
+  EXPECT_EQ(second, GRCORE_WAIT_OK) << "at once, with no time to wait";
+  EXPECT_EQ(detach, GRCORE_ERR_INVALID);
+  EXPECT_EQ(snap, GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_region_detach(c, w.r), GRCORE_OK) << "after the wait";
+  grcore_port_release(port);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, ARunThatEndsWhileInterruptedOrAnAbandonGivesThePlaceUp) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(c, &port), GRCORE_OK);
+  for (bool abandon : {false, true}) {
+    GRCORE_WaitOutcome out = GRCORE_WAIT_OK;
+    Agent a(c, [&](GRCORE_Context * ctx) {
+      EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, GRCORE_UNLIMITED, &out), GRCORE_OK);
+      if (abandon) {
+        EXPECT_EQ(grcore_wait_abandon(ctx), GRCORE_OK);
+        EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u);
+        EXPECT_EQ(grcore_wait_abandon(ctx), GRCORE_OK) << "again does nothing";
+      }
+      // The guest ends without polling: the time request was for this run.
+      return GRCORE_STEP_FINISHED;
+    });
+    ASSERT_TRUE(queued(w, 0, 1));
+    EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_TIME), GRCORE_OK);
+    a.join();
+    EXPECT_EQ(out, GRCORE_WAIT_REQUEST);
+    EXPECT_EQ(a.result, GRCORE_OK);
+    EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u);
+  }
+  EXPECT_EQ(grcore_wait_abandon(nullptr), GRCORE_ERR_INVALID);
+  grcore_port_release(port);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, AsynchronousWaitsResolveThroughTheirKindAndCancel) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  uint64_t t1 = 0;
+  uint64_t t2 = 0;
+  uint64_t t3 = 0;
+  std::vector<uint64_t> taken;
+  bool interrupted = false;
+  bool n2 = true;
+  bool n1 = false;
+  Fn fn{[&](GRCORE_Context * ctx) {
+    GRCORE_WaitOutcome out;
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 24, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &t1), GRCORE_OK);
+    EXPECT_EQ(out, GRCORE_WAIT_OK);
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 24, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &t2), GRCORE_OK);
+    EXPECT_EQ(grcore_wait_async(ctx, w.r, 32, 8, 0, GRCORE_REQUEST_INTERRUPT, &out, &t3), GRCORE_OK);
+    EXPECT_NE(t1, t2);
+    EXPECT_EQ(grcore_region_waiters(w.r, 24), 2u);
+    // Notified from another thread: the first is resolved and the kind posted.
+    std::thread([&] {
+      size_t woken = 0;
+      EXPECT_EQ(grcore_region_notify(w.r, 24, 1, &woken), GRCORE_OK);
+      EXPECT_EQ(woken, 1u);
+    }).join();
+    interrupted = grcore_context_request_pending(ctx, GRCORE_REQUEST_INTERRUPT);
+    EXPECT_EQ(grcore_context_clear_request(ctx, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+    uint64_t tok = 0;
+    while (grcore_wait_async_take(ctx, &tok)) {
+      taken.push_back(tok);
+    }
+    // The second times out: cancelled while queued.
+    EXPECT_EQ(grcore_wait_async_cancel(ctx, t2, &n2), GRCORE_OK);
+    EXPECT_EQ(grcore_region_waiters(w.r, 24), 0u);
+    EXPECT_EQ(grcore_wait_async_cancel(ctx, t2, &n2), GRCORE_ERR_INVALID) << "gone";
+    EXPECT_EQ(grcore_wait_async_cancel(ctx, t1, &n1), GRCORE_ERR_INVALID) << "taken";
+    // The third is notified by the guest itself, then cancelled late.
+    size_t woken = 0;
+    EXPECT_EQ(grcore_wait_notify(ctx, w.r, 32, 5, &woken), GRCORE_OK);
+    EXPECT_EQ(woken, 1u);
+    EXPECT_EQ(grcore_wait_async_cancel(ctx, t3, &n1), GRCORE_OK);
+    EXPECT_TRUE(grcore_wait_async_take(ctx, &tok)) << "a late cancel leaves it to be taken";
+    EXPECT_EQ(tok, t3);
+    EXPECT_FALSE(grcore_wait_async_take(ctx, &tok));
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+  EXPECT_TRUE(interrupted);
+  EXPECT_EQ(taken, std::vector<uint64_t>{t1});
+  EXPECT_FALSE(n2) << "timed out";
+  EXPECT_TRUE(n1) << "notified first";
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, DestroyingAContextWithWaitsQueuedOrResolvedLetsEverythingGo) {
+  TrackingAllocator t;
+  {
+    World w(t.get());
+    GRCORE_Context * c = make(w, kAll);
+    GRCORE_Port * kept = nullptr;
+    ASSERT_EQ(grcore_context_port(c, &kept), GRCORE_OK);
+    Fn fn{[&](GRCORE_Context * ctx) {
+      GRCORE_WaitOutcome out;
+      uint64_t tok = 0;
+      for (int i = 0; i < 3; i++) {
+        EXPECT_EQ(grcore_wait_async(ctx, w.r, 0, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &tok), GRCORE_OK);
+      }
+      size_t woken = 0;
+      EXPECT_EQ(grcore_wait_notify(ctx, w.r, 0, 1, &woken), GRCORE_OK); // one resolved, untaken
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    // An asynchronous wait outlives its context's membership of the region
+    // (it holds a reference of its own); the context, with no region
+    // attached, still cannot be saved while it waits.
+    ASSERT_EQ(grcore_context_region_detach(c, w.r), GRCORE_OK);
+    GRCORE_Snapshot * s = nullptr;
+    EXPECT_EQ(grcore_context_snapshot(c, nullptr, &s), GRCORE_ERR_INVALID) << "waits outstanding";
+    ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+    EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u);
+    // The resolved one is the port's until its last reference goes.
+    grcore_port_release(kept);
+  }
+  EXPECT_EQ(t.live, 0);
+}
+
+TEST(Wait, AnAsynchronousWaitTheAllocatorRefusesQueuesNothing) {
+  bool succeeded = false;
+  for (long n = 1; n < 20 && !succeeded; n++) {
+    TrackingAllocator t;
+    {
+      World w(t.get());
+      GRCORE_Context * c = make(w, kAll);
+      GRCORE_Result res = GRCORE_ERR_INTERNAL;
+      Fn fn{[&](GRCORE_Context * ctx) {
+        GRCORE_WaitOutcome out;
+        uint64_t tok = 0;
+        t.fail_at = t.calls + n;
+        res = grcore_wait_async(ctx, w.r, 0, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &tok);
+        t.fail_at = 0;
+        return GRCORE_STEP_FINISHED;
+      }};
+      GRCORE_Outcome o;
+      ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+      if (res == GRCORE_OK) {
+        succeeded = true;
+        EXPECT_EQ(grcore_region_waiters(w.r, 0), 1u);
+      } else {
+        EXPECT_EQ(res, GRCORE_ERR_OOM) << n;
+        EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u) << n;
+      }
+      ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+    }
+    EXPECT_EQ(t.live, 0) << n;
+  }
+  EXPECT_TRUE(succeeded);
+}
+
+TEST(Wait, EveryNotifyCountIsAWaiterThatWasToldOk) {
+  // Waiters with short timeouts race notifies of one waiter each, so that a
+  // notify often lands between a timeout and its dequeue. Whatever the
+  // interleaving, each waiter a notify counts must be told "ok", and only
+  // those.
+  World w;
+  constexpr int kWaiters = 4;
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> oks{0};
+  std::atomic<uint64_t> timeouts{0};
+  std::vector<GRCORE_Context *> cs;
+  std::vector<std::unique_ptr<Agent>> agents;
+  for (int i = 0; i < kWaiters; i++) {
+    cs.push_back(make(w, kAll));
+    agents.push_back(std::make_unique<Agent>(cs.back(), [&](GRCORE_Context * ctx) {
+      while (!stop.load()) {
+        GRCORE_WaitOutcome out;
+        EXPECT_EQ(grcore_wait(ctx, w.r, 56, 4, 0, 50000, &out), GRCORE_OK);
+        if (out == GRCORE_WAIT_OK) {
+          oks++;
+        } else {
+          EXPECT_EQ(out, GRCORE_WAIT_TIMED_OUT);
+          timeouts++;
+        }
+      }
+      return GRCORE_STEP_FINISHED;
+    }));
+  }
+  uint64_t counted = 0;
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+  while (std::chrono::steady_clock::now() < until) {
+    size_t woken = 0;
+    EXPECT_EQ(grcore_region_notify(w.r, 56, 1, &woken), GRCORE_OK);
+    counted += woken;
+  }
+  stop = true;
+  for (auto & a : agents) {
+    a->join();
+  }
+  EXPECT_EQ(grcore_region_waiters(w.r, 56), 0u);
+  EXPECT_EQ(oks.load(), counted);
+  EXPECT_GT(counted, 0u);
+  EXPECT_GT(timeouts.load(), 0u) << "the timeouts raced the notifies";
+  for (GRCORE_Context * c : cs) {
+    ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  }
+}
+
+namespace {
+
+/* The forced interleavings: a hook on the wait table's points (tests only),
+ * acting for one node. */
+struct Forced {
+  /* The one point this test forces; the others only count. */
+  GRCORE_WaitPoint forcing;
+  explicit Forced(GRCORE_WaitPoint p) : forcing(p) {}
+  std::atomic<const GRCORE_WaitNode *> node{nullptr};
+  std::atomic<int> sleeps{0};
+  std::atomic<int> left{0};
+  std::atomic<int> slept_after_signal{-1};
+  std::atomic<long> woken_at_timeout{-1};
+  std::atomic<bool> checked_once{false};
+  std::atomic<bool> stored{false};
+  std::atomic<bool> stored_before_queued{false};
+  World * w = nullptr;
+  size_t offset = 0;
+  std::thread storer;
+};
+Forced * forced = nullptr;
+
+void forced_hook(GRCORE_WaitPoint point, const GRCORE_WaitNode * node) {
+  Forced & f = *forced;
+  if (node != f.node.load()) {
+    return;
+  }
+  switch (point) {
+  case GRCORE_WAIT_POINT_SLEEP:
+    f.sleeps++;
+    break;
+  case GRCORE_WAIT_POINT_LEFT:
+    f.left++;
+    break;
+  case GRCORE_WAIT_POINT_SIGNALLED: {
+    if (f.forcing != point) {
+      break;
+    }
+    // Hold the notify until the waiter has either stopped waiting or gone
+    // back to sleep: the second is a wakeup lost.
+    int at = f.sleeps.load();
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (f.sleeps.load() == at && f.left.load() == 0 &&
+        std::chrono::steady_clock::now() < until) {
+      std::this_thread::yield();
+    }
+    f.slept_after_signal = f.sleeps.load() > at ? 1 : 0;
+    break;
+  }
+  case GRCORE_WAIT_POINT_TIMED_OUT: {
+    if (f.forcing != point) {
+      break;
+    }
+    size_t woken = 0;
+    EXPECT_EQ(grcore_region_notify(f.w->r, f.offset, 1, &woken), GRCORE_OK);
+    f.woken_at_timeout = static_cast<long>(woken);
+    break;
+  }
+  case GRCORE_WAIT_POINT_CHECKED:
+    if (f.forcing == point && !f.checked_once.exchange(true)) {
+      // Another thread changes the word and notifies. Inside the critical
+      // section it cannot finish until the node is queued; give it time.
+      f.storer = std::thread([&f] {
+        f.w->store(f.offset, 1);
+        size_t woken = 0;
+        EXPECT_EQ(grcore_region_notify(f.w->r, f.offset, 1, &woken), GRCORE_OK);
+        f.stored = true;
+      });
+      auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+      while (!f.stored.load() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::yield();
+      }
+      f.stored_before_queued = f.stored.load();
+    }
+    break;
+  }
+}
+
+struct HookScope {
+  explicit HookScope(Forced & f) {
+    forced = &f;
+    __atomic_store_n(&grcore_wait_test_hook, &forced_hook, __ATOMIC_RELEASE);
+  }
+  ~HookScope() {
+    __atomic_store_n(&grcore_wait_test_hook, static_cast<GRCORE_WaitHook>(nullptr), __ATOMIC_RELEASE);
+    forced = nullptr;
+  }
+};
+
+} // namespace
+
+TEST(Wait, ANotifyMarksTheWaiterBeforeItSignalsIt) {
+  // The notify is held after its signal until the waiter has acted on it. A
+  // notify that signalled before marking the node would find the waiter back
+  // asleep, with nothing left to wake it.
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  Forced f(GRCORE_WAIT_POINT_SIGNALLED);
+  f.node = &c->wait_node;
+  HookScope scope(f);
+  GRCORE_WaitOutcome out = GRCORE_WAIT_REQUEST;
+  Agent a(c, [&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 300000000, &out), GRCORE_OK);
+    return GRCORE_STEP_FINISHED;
+  });
+  ASSERT_TRUE(queued(w, 0, 1));
+  size_t woken = 0;
+  EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 1u);
+  a.join();
+  EXPECT_EQ(f.slept_after_signal.load(), 0) << "the waiter slept again after its signal";
+  EXPECT_EQ(out, GRCORE_WAIT_OK);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, ANotifyBetweenATimeoutAndItsDequeueIsAnOk) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  Forced f(GRCORE_WAIT_POINT_TIMED_OUT);
+  f.node = &c->wait_node;
+  f.w = &w;
+  f.offset = 12;
+  HookScope scope(f);
+  GRCORE_WaitOutcome out = GRCORE_WAIT_REQUEST;
+  Fn fn{[&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 12, 4, 0, 1000000, &out), GRCORE_OK);
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+  EXPECT_EQ(f.woken_at_timeout.load(), 1) << "the notify counted the waiter";
+  EXPECT_EQ(out, GRCORE_WAIT_OK) << "so the waiter is told ok";
+  EXPECT_EQ(grcore_region_waiters(w.r, 12), 0u);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, AStoreAndNotifyCannotFallBetweenTheCheckAndTheEnqueue) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  Forced f(GRCORE_WAIT_POINT_CHECKED);
+  f.node = &c->wait_node;
+  f.w = &w;
+  f.offset = 28;
+  GRCORE_WaitOutcome out = GRCORE_WAIT_REQUEST;
+  {
+    HookScope scope(f);
+    Fn fn{[&](GRCORE_Context * ctx) {
+      EXPECT_EQ(grcore_wait(ctx, w.r, 28, 4, 0, 500000000, &out), GRCORE_OK);
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    f.storer.join();
+  }
+  EXPECT_FALSE(f.stored_before_queued.load()) << "the notify ran inside the critical section";
+  EXPECT_EQ(out, GRCORE_WAIT_OK) << "the notify found the waiter";
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, PingPongLosesNoWakeup) {
+  // Two agents hand a turn back and forth through one word: each waits while
+  // the turn is the other's and notifies after passing it. A lost wakeup
+  // would leave one waiting out its (long) timeout.
+  World w;
+  constexpr uint32_t kRounds = 2000;
+  GRCORE_Context * a = make(w, kAll);
+  GRCORE_Context * b = make(w, kAll);
+  std::atomic<int> timeouts{0};
+  auto player = [&](uint32_t me) {
+    return [&, me](GRCORE_Context * ctx) {
+      for (uint32_t i = 0; i < kRounds; i++) {
+        for (;;) {
+          uint32_t turn = grcore_shared_atomic_load_u32(w.word(40));
+          if (turn % 2 == me) {
+            break;
+          }
+          GRCORE_WaitOutcome out;
+          EXPECT_EQ(grcore_wait(ctx, w.r, 40, 4, turn, UINT64_C(5000000000), &out), GRCORE_OK);
+          if (out == GRCORE_WAIT_TIMED_OUT) {
+            timeouts++;
+          }
+        }
+        grcore_shared_atomic_add_u32(w.word(40), 1);
+        size_t woken = 0;
+        EXPECT_EQ(grcore_wait_notify(ctx, w.r, 40, 1, &woken), GRCORE_OK);
+      }
+      return GRCORE_STEP_FINISHED;
+    };
+  };
+  Agent pa(a, player(0));
+  Agent pb(b, player(1));
+  pa.join();
+  pb.join();
+  EXPECT_EQ(timeouts.load(), 0);
+  EXPECT_EQ(grcore_shared_atomic_load_u32(w.word(40)), 2 * kRounds);
+  ASSERT_EQ(grcore_context_destroy(a), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(b), GRCORE_OK);
+}
+
+TEST(Wait, AsynchronousPingPongLosesNoWakeup) {
+  // The same hand-off, with one side waiting asynchronously and parking until
+  // its kind arrives, as an engine's event loop would.
+  World w;
+  constexpr uint32_t kRounds = 1000;
+  GRCORE_Context * a = make(w, kAll);
+  GRCORE_Context * b = make(w, kAll);
+  std::atomic<int> stuck{0};
+  Agent pa(a, [&](GRCORE_Context * ctx) {
+    for (uint32_t i = 0; i < kRounds; i++) {
+      for (;;) {
+        uint32_t turn = grcore_shared_atomic_load_u32(w.word(48));
+        if (turn % 2 == 0) {
+          break;
+        }
+        GRCORE_WaitOutcome out;
+        uint64_t tok = 0;
+        EXPECT_EQ(grcore_wait_async(ctx, w.r, 48, 4, turn, GRCORE_REQUEST_INTERRUPT, &out, &tok), GRCORE_OK);
+        if (out == GRCORE_WAIT_NOT_EQUAL) {
+          continue;
+        }
+        bool woken = false;
+        EXPECT_EQ(grcore_context_wait(ctx, UINT64_C(5000000000), &woken), GRCORE_OK);
+        if (!woken) {
+          stuck++;
+        }
+        EXPECT_EQ(grcore_context_clear_request(ctx, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+        uint64_t got = 0;
+        EXPECT_TRUE(grcore_wait_async_take(ctx, &got));
+        EXPECT_EQ(got, tok);
+      }
+      grcore_shared_atomic_add_u32(w.word(48), 1);
+      size_t woken = 0;
+      EXPECT_EQ(grcore_wait_notify(ctx, w.r, 48, 1, &woken), GRCORE_OK);
+    }
+    return GRCORE_STEP_FINISHED;
+  });
+  Agent pb(b, [&](GRCORE_Context * ctx) {
+    for (uint32_t i = 0; i < kRounds; i++) {
+      for (;;) {
+        uint32_t turn = grcore_shared_atomic_load_u32(w.word(48));
+        if (turn % 2 == 1) {
+          break;
+        }
+        GRCORE_WaitOutcome out;
+        EXPECT_EQ(grcore_wait(ctx, w.r, 48, 4, turn, UINT64_C(5000000000), &out), GRCORE_OK);
+        if (out == GRCORE_WAIT_TIMED_OUT) {
+          stuck++;
+        }
+      }
+      grcore_shared_atomic_add_u32(w.word(48), 1);
+      size_t woken = 0;
+      EXPECT_EQ(grcore_wait_notify(ctx, w.r, 48, 1, &woken), GRCORE_OK);
+    }
+    return GRCORE_STEP_FINISHED;
+  });
+  pa.join();
+  pb.join();
+  EXPECT_EQ(stuck.load(), 0);
+  EXPECT_EQ(grcore_shared_atomic_load_u32(w.word(48)), 2 * kRounds);
+  ASSERT_EQ(grcore_context_destroy(a), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(b), GRCORE_OK);
+}
+
+namespace {
+
+/* A deterministic guest that waits, times out, and resolves an asynchronous
+ * wait it notifies itself; it returns what each call answered. */
+std::vector<uint64_t> deterministic_guest(World & w, GRCORE_Context * ctx, bool vary) {
+  std::vector<uint64_t> seen;
+  GRCORE_WaitOutcome out;
+  EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 1, GRCORE_UNLIMITED, &out), GRCORE_OK);
+  seen.push_back(out); // not equal
+  EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 5000000, &out), GRCORE_OK);
+  seen.push_back(out); // timed out
+  uint64_t tok = 0;
+  EXPECT_EQ(grcore_wait_async(ctx, w.r, 8, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &tok), GRCORE_OK);
+  seen.push_back(out);
+  seen.push_back(tok);
+  size_t woken = 0;
+  if (vary) {
+    // Where the log has a notify, the guest waits.
+    GRCORE_Result r = grcore_wait(ctx, w.r, 8, 4, 0, 0, &out);
+    seen.push_back(static_cast<uint64_t>(r));
+    return seen;
+  }
+  EXPECT_EQ(grcore_wait_notify(ctx, w.r, 8, 1, &woken), GRCORE_OK);
+  seen.push_back(woken);
+  uint64_t got = 0;
+  seen.push_back(grcore_wait_async_take(ctx, &got));
+  seen.push_back(got);
+  return seen;
+}
+
+} // namespace
+
+TEST(Wait, ADeterministicContextsWaitsReplayWithoutBlocking) {
+  std::vector<unsigned char> log;
+  std::vector<uint64_t> recorded;
+  {
+    World w;
+    GRCORE_Context * c = make(w, GRCORE_CAPABILITY_BLOCK, true);
+    GRCORE_Recorder * rec = nullptr;
+    ASSERT_EQ(grcore_recorder_create(nullptr, nullptr, &rec), GRCORE_OK);
+    ASSERT_EQ(grcore_recorder_set_identity(rec, "wait-test", nullptr, 0), GRCORE_OK);
+    ASSERT_EQ(grcore_context_record(c, rec), GRCORE_OK);
+    Fn fn{[&](GRCORE_Context * ctx) {
+      recorded = deterministic_guest(w, ctx, false);
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    const void * b = nullptr;
+    size_t n = 0;
+    ASSERT_EQ(grcore_recorder_bytes(rec, &b, &n), GRCORE_OK);
+    log.assign(static_cast<const unsigned char *>(b), static_cast<const unsigned char *>(b) + n);
+    ASSERT_EQ(grcore_context_recorder_detach(c), GRCORE_OK);
+    grcore_recorder_destroy(rec);
+    ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  }
+  ASSERT_EQ(recorded.size(), 7u);
+  EXPECT_EQ(recorded[0], GRCORE_WAIT_NOT_EQUAL);
+  EXPECT_EQ(recorded[1], GRCORE_WAIT_TIMED_OUT);
+  EXPECT_EQ(recorded[4], 1u);
+  EXPECT_EQ(recorded[5], 1u);
+  {
+    World w;
+    // The word now differs: a replay answers from the log, not the memory.
+    w.store(0, 1);
+    GRCORE_Context * c = make(w, GRCORE_CAPABILITY_BLOCK, true);
+    ASSERT_EQ(grcore_context_replay(c, log.data(), log.size(), nullptr, "wait-test", nullptr, 0, nullptr),
+        GRCORE_OK);
+    std::vector<uint64_t> replayed;
+    std::chrono::steady_clock::duration took{};
+    Fn fn{[&](GRCORE_Context * ctx) {
+      auto start = std::chrono::steady_clock::now();
+      replayed = deterministic_guest(w, ctx, false);
+      took = std::chrono::steady_clock::now() - start;
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    EXPECT_EQ(replayed, recorded);
+    EXPECT_LT(took, std::chrono::milliseconds(5)) << "the timeout was not waited out again";
+    EXPECT_EQ(grcore_region_waiters(w.r, 8), 0u) << "nothing queued in a replay";
+    EXPECT_EQ(grcore_replay_finish(c), GRCORE_OK);
+    ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  }
+  {
+    World w;
+    GRCORE_Context * c = make(w, GRCORE_CAPABILITY_BLOCK, true);
+    ASSERT_EQ(grcore_context_replay(c, log.data(), log.size(), nullptr, "wait-test", nullptr, 0, nullptr),
+        GRCORE_OK);
+    std::vector<uint64_t> replayed;
+    Fn fn{[&](GRCORE_Context * ctx) {
+      replayed = deterministic_guest(w, ctx, true);
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    (void)grcore_run(c, fn_entry, &fn, &o);
+    EXPECT_EQ(replayed.back(), static_cast<uint64_t>(GRCORE_ERR_CORRUPT));
+    const char * what = nullptr;
+    ASSERT_TRUE(grcore_replay_divergence(c, &what));
+    EXPECT_STREQ(what, "a wait operation was answered where the log has another");
+    ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  }
+}
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

@@ -38,6 +38,7 @@
 #include "cond_clock_internal.h"
 #include "context_internal.h"
 #include "group_internal.h"
+#include "wait_internal.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -59,6 +60,10 @@ struct GRCORE_Port {
   uint64_t * overflow;      ///< Bit i is kind 63 + i. Guarded.
   size_t overflow_words;
   size_t overflow_set;      ///< How many bits are set. Guarded.
+  /** Notified asynchronous waits not yet taken, oldest first (wait.c).
+   *  Guarded; the port frees what is left. */
+  GRCORE_WaitNode * resolved_head;
+  GRCORE_WaitNode * resolved_tail;
 };
 
 /* Whether `kind` is one a post or a clear may name, and so one that has to be
@@ -152,6 +157,11 @@ static GRCORE_Result port_create(GRCORE_Context * context, GRCORE_Port ** out) {
 static void port_free(GRCORE_Port * p) {
   GRCORE_Group * group = p->group;
   const GRCORE_Allocator * a = &group->counting.allocator;
+  while (p->resolved_head != NULL) {
+    GRCORE_WaitNode * n = p->resolved_head;
+    p->resolved_head = n->rnext;
+    grcore_wait_node_free(group, n);
+  }
   pthread_cond_destroy(&p->cond);
   pthread_mutex_destroy(&p->mutex);
   a->free_fn(a->ctx, p->overflow);
@@ -248,21 +258,15 @@ static bool overflow_test(const GRCORE_Port * p, GRCORE_RequestKind kind) {
       (p->overflow[word] & (UINT64_C(1) << (index % 64))) != 0;
 }
 
-GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
-  if (port == NULL || kind == GRCORE_REQUEST_FUEL ||
-      kind == GRCORE_REQUEST_MEMORY) {
-    return GRCORE_ERR_INVALID;
-  }
-  pthread_mutex_lock(&port->mutex);
+/* A post, with the port's mutex held. */
+static GRCORE_Result post_locked(GRCORE_Port * port, GRCORE_RequestKind kind) {
   GRCORE_Context * context = port->context;
   if (context == NULL || !kind_defined(context, kind)) {
-    pthread_mutex_unlock(&port->mutex);
     return GRCORE_ERR_INVALID;
   }
   if (kind != GRCORE_REQUEST_TERMINATE && grcore_context_replaying(context)) {
     /* A replay takes its requests from the log (recorder.c); a terminate is
      * still honoured, because a run must always be stoppable. */
-    pthread_mutex_unlock(&port->mutex);
     return GRCORE_OK;
   }
   uint64_t bit;
@@ -271,7 +275,6 @@ GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
   } else {
     GRCORE_Result r = overflow_set_bit(port, kind);
     if (r != GRCORE_OK) {
-      pthread_mutex_unlock(&port->mutex);
       return r;
     }
     bit = OVERFLOW_SIGNAL;
@@ -281,8 +284,77 @@ GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
   __atomic_fetch_or(&context->request_word, bit, __ATOMIC_RELEASE);
   grcore_context_mirror_to_followers(context, bit & FOLLOWED_BITS);
   pthread_cond_broadcast(&port->cond);
-  pthread_mutex_unlock(&port->mutex);
   return GRCORE_OK;
+}
+
+GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
+  if (port == NULL || kind == GRCORE_REQUEST_FUEL ||
+      kind == GRCORE_REQUEST_MEMORY) {
+    return GRCORE_ERR_INVALID;
+  }
+  pthread_mutex_lock(&port->mutex);
+  GRCORE_Result r = post_locked(port, kind);
+  pthread_mutex_unlock(&port->mutex);
+  return r;
+}
+
+void grcore_port_wait_wake(GRCORE_Port * port, const GRCORE_WaitNode * node) {
+  pthread_mutex_lock(&port->mutex);
+  pthread_cond_broadcast(&port->cond);
+  pthread_mutex_unlock(&port->mutex);
+  grcore_wait_point(GRCORE_WAIT_POINT_SIGNALLED, node);
+}
+
+void grcore_port_wait_resolve(GRCORE_Port * port, GRCORE_WaitNode * node) {
+  pthread_mutex_lock(&port->mutex);
+  node->rnext = NULL;
+  if (port->resolved_tail != NULL) {
+    port->resolved_tail->rnext = node;
+  } else {
+    port->resolved_head = node;
+  }
+  port->resolved_tail = node;
+  /* The kind was checked when the wait was queued, and kinds are never
+   * undefined; the one failure left is the overflow words' growth. The token
+   * is in the list all the same, and the next request of any kind that
+   * makes the engine look finds it. */
+  (void)post_locked(port, node->kind);
+  pthread_cond_broadcast(&port->cond);
+  pthread_mutex_unlock(&port->mutex);
+}
+
+GRCORE_WaitNode * grcore_port_wait_take(GRCORE_Port * port) {
+  pthread_mutex_lock(&port->mutex);
+  GRCORE_WaitNode * n = port->resolved_head;
+  if (n != NULL) {
+    port->resolved_head = n->rnext;
+    if (port->resolved_head == NULL) {
+      port->resolved_tail = NULL;
+    }
+    n->rnext = NULL;
+  }
+  pthread_mutex_unlock(&port->mutex);
+  return n;
+}
+
+void grcore_port_wait_node(GRCORE_Port * port, const GRCORE_Context * context,
+    const GRCORE_WaitNode * node, uint64_t timeout_ns) {
+  struct timespec deadline = {0, 0};
+  if (timeout_ns != UINT64_MAX) {
+    grcore_cond_deadline(&deadline, timeout_ns);
+  }
+  pthread_mutex_lock(&port->mutex);
+  while (__atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) == 0 &&
+      __atomic_load_n(&node->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_QUEUED) {
+    grcore_wait_point(GRCORE_WAIT_POINT_SLEEP, node);
+    if (timeout_ns == UINT64_MAX) {
+      pthread_cond_wait(&port->cond, &port->mutex);
+    } else if (pthread_cond_timedwait(&port->cond, &port->mutex, &deadline) != 0) {
+      break; /* a timeout, and any other error as one, as grcore_port_wait */
+    }
+  }
+  pthread_mutex_unlock(&port->mutex);
+  grcore_wait_point(GRCORE_WAIT_POINT_LEFT, node);
 }
 
 bool grcore_context_request_pending(

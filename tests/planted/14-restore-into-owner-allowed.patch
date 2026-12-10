@@ -19,4 +19,4 @@
        /* And for the same reason what its own persistent table holds (RC-6);
         * shared memory (RC-10) is no one context's state to replace. */
        context->persistent_live != 0 || context->nregions != 0 ||
-       context->recorder_mode != GRCORE_RECORDER_OFF) {
+       context->recorder_mode != GRCORE_RECORDER_OFF || grcore_wait_outstanding(context)) {

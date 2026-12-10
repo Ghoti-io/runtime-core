@@ -90,5 +90,6 @@
 #include <ghoti.io/runtime-core/b/seeds.h>
 #include <ghoti.io/runtime-core/b/shared.h>
 #include <ghoti.io/runtime-core/b/snapshot.h>
+#include <ghoti.io/runtime-core/b/wait.h>
 
 #endif /* GHOTI_IO_GRCORE_RUNTIME_CORE_H */

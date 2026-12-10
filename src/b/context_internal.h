@@ -32,6 +32,7 @@
 
 #include "account_internal.h"
 #include "handles_internal.h"
+#include "wait_internal.h"
 
 #include <ghoti.io/runtime-core/b/budget.h>
 #include <ghoti.io/runtime-core/b/context.h>
@@ -240,6 +241,14 @@ struct GRCORE_Context {
   bool deterministic; ///< From the options; fixed for the context's life (RC-15).
   /** What the host granted (RC-13); fixed for the context's life. */
   GRCORE_Capabilities capabilities;
+  /** The context's one blocking wait (RC-12, wait.c), its node embedded so
+   *  that waiting never allocates; whether it ended with a request and is
+   *  still the context's to continue; its asynchronous waits (owner thread);
+   *  and the last token handed out. */
+  GRCORE_WaitNode wait_node;
+  bool wait_interrupted;
+  GRCORE_WaitNode * wait_async_head;
+  uint64_t wait_tokens;
   /** The shared regions this context has attached (RC-10, region.c); each
    *  holds one reference. Owner thread only. */
   struct GRCORE_Region ** regions;
@@ -276,6 +285,9 @@ struct GRCORE_Context {
 
 /** Whether the context is replaying a log; any thread (recorder.c). */
 bool grcore_context_replaying(const GRCORE_Context * context);
+
+/** Ends a replay with a divergence (recorder.c): the next poll unwinds. */
+void grcore_replay_diverge(GRCORE_Context * context, const char * what);
 
 /** At a slow poll of a replaying context, before anything changes: settles
  *  the wake, delivers the logged requests at their position, or decides the

@@ -710,6 +710,10 @@ static void diverge(GRCORE_Context * c, const char * what) {
   __atomic_fetch_or(&c->request_word, OVERFLOW_SIGNAL, __ATOMIC_RELEASE);
 }
 
+void grcore_replay_diverge(GRCORE_Context * context, const char * what) {
+  diverge(context, what);
+}
+
 bool grcore_replay_divergence(const GRCORE_Context * context, const char ** out_what) {
   if (context == NULL || context->replay_divergence == NULL) {
     return false;

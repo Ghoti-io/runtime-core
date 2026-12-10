@@ -2618,14 +2618,82 @@ the pair whichever was set first; part 11's rule that it holds a region
 alone is this rule.
 
 **The right to block** is enforced where blocking happens, in the group's
-wait table (RC-12, built next in the same milestone story; until then
-nothing in core blocks on a notify, so nothing checks it), and an engine reads it to decide whether a guest's wait throws.
+wait table (part 14), and an engine reads it to decide whether a guest's wait throws.
 `grcore_context_wait`, the host's park until a request arrives, is not that
 kind of blocking and does not need it.
 
 *Rejected:* refusing every attach without shared memory, which would take a
 private region away from a deterministic context that RC-15 already allows
 one.
+
+## B, part 14: the wait table (RC-12)
+
+`b/wait.h` is what `Atomics.wait`, `Atomics.notify` and
+`Atomics.waitAsync`, and wasm's `memory.atomic.wait32`, `wait64` and
+`notify`, reduce to: wait on a region's word if it holds a value, and wake
+up to a count of the waiters at a word, oldest first.
+
+**Where waiters live.** Each region keeps its waiters in one queue, oldest
+first, filtered by offset, under the region's own mutex. That mutex is the
+spec's waiter-list critical section: a wait reads the word and enqueues
+inside it, and a notify dequeues inside it, so a store and a notify that land
+between the read and the enqueue still find the waiter. A notify sets the
+waiter's state before it signals the waiter's port, under the port's mutex,
+and the waiter re-checks the state under that mutex before it sleeps again:
+no wakeup is lost. The lock order is the region's mutex, then a port's, and
+nothing takes them the other way. *Rejected:* one table for the group, which
+serializes waits on unrelated buffers behind one lock; a hash on (region,
+offset), which buys nothing while a region's waiters are few and can replace
+the list behind the same interface.
+
+**Blocking.** A wait needs the right to block (part 13). Its node is the
+context's own, embedded, so waiting never allocates and a context has one
+wait at a time. The context is parked while it blocks on its port's
+condition, so any request posted to it wakes it, as one wakes
+`grcore_context_wait`. That ends the wait with `GRCORE_WAIT_REQUEST`, and
+the node stays queued: the engine polls, and if the poll pauses, a notify
+that arrives while it is paused takes the node off the queue and is counted.
+`grcore_wait_continue` then answers "ok" at once, or blocks again. A run
+that ends other than paused gives the place up, as does
+`grcore_wait_abandon` (an engine unwinding) and destroying the context. While
+a wait is interrupted the context cannot detach that region or be
+snapshotted. A terminate therefore stops an agent blocked with no timeout:
+the wait returns, the poll unwinds, the run ends, and the place goes.
+
+**Asynchronous waits** allocate a node from the group's allocator, holding a
+reference to the region. A notify moves it to its port's resolved list and
+posts the request kind the engine chose. The engine's handler takes resolved
+tokens; its own timers end one with `grcore_wait_async_cancel`, which says
+whether a notify came first. The resolved list belongs to the port, not the
+context, because a notify can take a node off the queue just as its context
+is destroyed: the port outlives both, and frees what nobody took.
+
+**Notify** comes from any thread (`grcore_region_notify`, for a host), or
+from a guest through `grcore_wait_notify`, which is logged.
+
+**Record and replay.** A deterministic context holds a region only alone,
+but how its timed wait ended still depends on the clock, and its
+asynchronous waits can be resolved by the host. So while recording, every
+answer a guest is given (a wait's and a continue's outcome, a notify's
+count, an asynchronous wait's outcome and token, a take, a cancel) is
+logged as an engine record under core's key `grcore.wait`, with no change
+to the log's format. A replay answers from the log without touching a
+queue or the clock, and an operation the log does not have there is a
+divergence.
+
+**Forced interleavings.** Three of the table's guarantees hold only in one
+order of two threads' steps: a notify marks a node before it signals the
+waiter's port, a word is compared and the node queued in one critical
+section, and a notify that lands between a timeout and its dequeue counts
+the waiter, which is then told "ok". A stress test reaches the wrong order
+only by chance, so a defect there would pass some runs. The wait table
+therefore has five interleaving points (`src/b/wait_internal.h`): after the
+compare, after a notify's signal, before a waiter sleeps, after it stops
+sleeping, and before a timed-out waiter dequeues itself. Each calls a hook
+that is null unless a test sets it. The library is built with hidden
+visibility, so the hook is not exported. A program that links the archive,
+as core's tests do, can set it and hold one thread there to force the order
+every time. Each point costs one load and an untaken branch.
 
 ## Word sizes and byte orders
 

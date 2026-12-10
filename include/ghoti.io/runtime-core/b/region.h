@@ -295,7 +295,8 @@ GRCORE_API GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
  * @param context The context.
  * @param region The region.
  * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL, a region not
- *   attached, or a thread that does not own the context.
+ *   attached, a thread that does not own the context, or a region the
+ *   context's interrupted wait is queued on (b/wait.h).
  */
 GRCORE_API GRCORE_Result grcore_context_region_detach(GRCORE_Context * context,
     GRCORE_Region * region);

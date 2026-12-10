@@ -206,6 +206,9 @@ GRCORE_Result grcore_context_destroy(GRCORE_Context * context) {
    * context is still valid. The table refuses a call made for a context that
    * is tearing down, so a destructor cannot use it to enroll or pin. */
   grcore_handles_context_destroyed(context);
+  /* Off every region's queue while the port is still attached: a notify that
+   * finds one of its waits signals that port (RC-12, wait.c). */
+  grcore_wait_teardown(context);
   /* After the destructors, which may still post to or read the port. A post
    * that races this finds the context gone and is refused. */
   grcore_context_port_detach(context);
