@@ -742,6 +742,91 @@ TEST(Continuation, ASecondEnginePausesAtEveryPollOfTheCalleeAndFinishesOnAnother
   EXPECT_EQ(grcore_context_depth(w.ctx, GRCORE_DEPTH_GUEST), 0u);
 }
 
+TEST(Continuation, APendingCallbackPausedAtEveryPollOfItsCalleeSnapshotsAndFinishesElsewhere) {
+  // RC-18: a boundary activation holding a pending callback is not a reason
+  // to refuse a snapshot. The record is written by its callback id,
+  // continuation index, dispatch step and values. Here the run pauses at every
+  // poll of the callee; at each pause k a snapshot goes to bytes and is read
+  // back at an odd address into a fresh group and context, which carries on
+  // to the end. The callback's body never runs again and its continuation runs
+  // exactly once, in the destination; the source is left where it was.
+  const uint64_t n = 4;
+  for (uint64_t k = 1; k <= n; k++) {
+    StackWorld src(0);
+    Tiny t;
+    t.engine = src.alpha;
+    t.n = n;
+    GRCORE_Outcome outcome;
+    ASSERT_EQ(grcore_run(src.ctx, tiny_entry, &t, &outcome), GRCORE_OK);
+    for (uint64_t pause = 1; pause < k; pause++) {
+      ASSERT_EQ(outcome, GRCORE_OUTCOME_PAUSED);
+      ASSERT_EQ(grcore_context_set_fuel(src.ctx, grcore_context_fuel_limit(src.ctx) + 1), GRCORE_OK);
+      ASSERT_EQ(grcore_resume(src.ctx, &outcome), GRCORE_OK);
+    }
+    ASSERT_EQ(outcome, GRCORE_OUTCOME_PAUSED) << k;
+    ASSERT_EQ(grcore_stack_frame_count(src.stack), 3u);
+    GRCORE_FrameKind kind = GRCORE_FRAME_GUEST;
+    ASSERT_EQ(grcore_stack_frame_kind(src.stack, t.record, &kind), GRCORE_OK);
+    ASSERT_EQ(kind, GRCORE_FRAME_BOUNDARY);
+
+    Snap snap;
+    ASSERT_EQ(grcore_context_snapshot(src.ctx, nullptr, &snap.s), GRCORE_OK) << k;
+    size_t size = 0;
+    const auto * bytes = static_cast<const unsigned char *>(grcore_snapshot_bytes(snap.s, &size));
+    ASSERT_NE(bytes, nullptr);
+    std::vector<unsigned char> moved(size + 1);
+    std::memcpy(moved.data() + 1, bytes, size);
+    Snap read;
+    ASSERT_EQ(grcore_snapshot_from_bytes(moved.data() + 1, size, nullptr, &read.s, nullptr),
+        GRCORE_OK);
+
+    StackWorld dst(0);
+    Tiny there;
+    there.engine = dst.alpha;
+    there.n = n;
+    GRCORE_RestoreEnv env = GRCORE_RESTORE_ENV_INIT(nullptr, nullptr, nullptr, nullptr, nullptr);
+    env.entry = tiny_entry;
+    env.entry_state = &there;
+    ASSERT_EQ(grcore_context_restore(dst.ctx, read.s, &env), GRCORE_OK) << k;
+    ASSERT_EQ(grcore_context_state(dst.ctx), GRCORE_CONTEXT_PAUSED);
+    GRCORE_FrameRef record = {0};
+    {
+      // The record arrived as data: the frame under the callee.
+      size_t frames = grcore_stack_frame_count(dst.stack);
+      ASSERT_EQ(frames, 3u);
+      // Frames land at the offsets they had, so the source's names it.
+      record = t.record;
+      GRCORE_FrameKind arrived = GRCORE_FRAME_GUEST;
+      ASSERT_EQ(grcore_stack_frame_kind(dst.stack, record, &arrived), GRCORE_OK);
+      ASSERT_EQ(arrived, GRCORE_FRAME_BOUNDARY);
+      GRCORE_Continuation c;
+      ASSERT_EQ(grcore_continuation_read(dst.stack, record, &c), GRCORE_OK);
+      EXPECT_EQ(c.callback, kCallback);
+      EXPECT_EQ(c.continuation, 0u);
+      EXPECT_EQ(c.step, 2u);
+      EXPECT_EQ(c.status, GRCORE_CALLEE_RUNNING);
+      EXPECT_EQ(c.value_count, 1u);
+    }
+    int pauses = 0;
+    do {
+      pauses++;
+      ASSERT_EQ(grcore_context_set_fuel(dst.ctx, grcore_context_fuel_limit(dst.ctx) + 1), GRCORE_OK);
+      ASSERT_EQ(grcore_resume(dst.ctx, &outcome), GRCORE_OK);
+    } while (outcome == GRCORE_OUTCOME_PAUSED && pauses < 100);
+    EXPECT_EQ(outcome, GRCORE_OUTCOME_FINISHED) << k;
+    EXPECT_EQ(static_cast<uint64_t>(pauses), n - k + 1) << "one pause per remaining poll";
+    EXPECT_EQ(there.body_runs, 0) << "the callback's body is not run again";
+    EXPECT_EQ(there.continuation_runs, 1);
+    EXPECT_EQ(there.seen_result, n * 0x100) << "the callee's count survived the move";
+    EXPECT_EQ(there.in_continuation.step, 2u);
+    EXPECT_EQ(there.in_continuation.continuation, 1u) << "continuation 0";
+    EXPECT_EQ(grcore_stack_frame_count(dst.stack), 0u);
+    // The source is untouched by the take: still paused, inside the callee.
+    EXPECT_EQ(t.continuation_runs, 0);
+    EXPECT_EQ(grcore_stack_frame_count(src.stack), 3u);
+  }
+}
+
 TEST(Continuation, ALimitUnwindOfAPausedCalleeRunsNoContinuation) {
   StackWorld w(0);
   Tiny t;
