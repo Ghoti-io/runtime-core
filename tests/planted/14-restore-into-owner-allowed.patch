@@ -8,7 +8,7 @@
 # The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
 --- a/src/b/snapshot.c
 +++ b/src/b/snapshot.c
-@@ -432,9 +432,7 @@
+@@ -434,9 +434,7 @@
        context->fuel_scope_count != 0 || context->nested != 0 ||
        (env != NULL && !grcore_restore_env_valid(env)) ||
        (snapshot->paused && env_entry(env) == NULL) ||
@@ -16,6 +16,6 @@
 -       * roots for this context would name nothing in the new one. */
 -      grcore_handles_owned_count(&context->group->handles, context) != 0 ||
 +      0 || /* planted */
-       /* And for the same reason what its own persistent table holds (RC-6). */
-       context->persistent_live != 0) {
-     return GRCORE_ERR_INVALID;
+       /* And for the same reason what its own persistent table holds (RC-6);
+        * shared memory (RC-10) is no one context's state to replace. */
+       context->persistent_live != 0 || context->nregions != 0) {

@@ -33,6 +33,8 @@
 
 #include <ghoti.io/runtime-core/b/page.h>
 
+#include "group_internal.h"
+
 #include <stdint.h>
 
 #ifdef _WIN32
@@ -89,6 +91,35 @@ static void * default_map(void * ctx, size_t size) {
   void * p = mmap(
       NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
+void * grcore_page_reserve(size_t size) {
+  if (size == 0 || size % page_size_now() != 0) {
+    return NULL;
+  }
+#ifdef _WIN32
+  return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+#else
+#ifdef MAP_NORESERVE
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+#else
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#endif
+  void * p = mmap(NULL, size, PROT_NONE, flags, -1, 0);
+  return p == MAP_FAILED ? NULL : p;
+#endif
+}
+
+bool grcore_page_commit(void * ptr, size_t size) {
+  if (ptr == NULL || size == 0) {
+    return false;
+  }
+#ifdef _WIN32
+  return VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE) != NULL;
+#else
+  /* Never touched while PROT_NONE, so the pages are still the zero pages. */
+  return mprotect(ptr, size, PROT_READ | PROT_WRITE) == 0;
 #endif
 }
 

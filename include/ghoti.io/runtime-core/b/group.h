@@ -27,8 +27,8 @@
  * Only the host creates groups, and every context belongs to exactly one from
  * the moment it exists. A group holds the allocator and page provider its
  * contexts draw on, and a meter for what is charged to the group rather than
- * to any one context. Its ports are charged to that meter. Shared regions and
- * group policy attach here in later stories.
+ * to any one context. Its ports and its shared byte regions (b/region.h) are
+ * charged to that meter.
  *
  * The group's meter is a payer of its own (AD-13, AD-20): what group-level
  * code allocates or maps through the group's allocator and page provider,
@@ -88,8 +88,9 @@ GRCORE_API GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
  * @param group The group.
  * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL or a group that still
  *   has contexts, live ports (a port outlives its context for as long as
- *   anyone holds a reference to it) or bytes charged with
- *   grcore_group_charge() and not released; the group is then unchanged.
+ *   anyone holds a reference to it), bytes charged with
+ *   grcore_group_charge() and not released, or a live shared region; the
+ *   group is then unchanged.
  */
 GRCORE_API GRCORE_Result grcore_group_destroy(GRCORE_Group * group);
 

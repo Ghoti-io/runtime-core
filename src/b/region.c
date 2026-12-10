@@ -1,0 +1,396 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io Runtime-core.
+ *
+ * Ghoti.io Runtime-core is free software: you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License version
+ * 3 as published by the Free Software Foundation.
+ *
+ * Ghoti.io Runtime-core is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser
+ * General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * @file
+ *
+ * Shared byte regions (RC-10, b/region.h).
+ *
+ * The group keeps a list of its live regions under its region mutex, which is
+ * what a token is looked up in and what the last release takes a region out
+ * of; the reference count is changed only under that mutex when it may reach
+ * zero, so a lookup never revives a region on its way out. Each region has a
+ * mutex of its own that serializes its growth.
+ */
+
+#include <ghoti.io/runtime-core/macros.h>
+
+#include "context_internal.h"
+#include "group_internal.h"
+
+/* The definitions take their export attribute from the declarations. */
+#include <ghoti.io/runtime-core/b/region.h>
+
+#include <string.h>
+
+struct GRCORE_Region {
+  GRCORE_Group * group;
+  unsigned char * base;
+  size_t reserved;   ///< Bytes reserved or mapped; 0 for an external region.
+  size_t max_length;
+  size_t committed;  ///< Bytes usable and charged (whole pages); under `mutex`.
+  size_t length;     ///< Published with release ordering; read with acquire.
+  size_t refs;       ///< Touched only through `__atomic` builtins.
+  uint64_t id;
+  bool reserving;    ///< Reserved by the default provider, committed as it grows.
+  GRCORE_RegionReleaseFn release;
+  void * user;
+  GCU_MUTEX_T mutex;
+};
+
+/* What a refused allocation through a counting pair was: the budget, or the
+ * allocator. */
+static GRCORE_Result refusal(const GRCORE_Counting * counting, uint64_t before) {
+  return grcore_counting_refusals(counting) > before ? GRCORE_ERR_LIMIT
+                                                     : GRCORE_ERR_OOM;
+}
+
+static bool round_to_pages(size_t bytes, size_t page, size_t * out) {
+  if (bytes > SIZE_MAX - (page - 1u)) {
+    return false;
+  }
+  *out = (bytes + page - 1u) & ~(page - 1u);
+  return true;
+}
+
+/* Adds the region to its group's list and gives it an id. */
+static GRCORE_Result enlist(GRCORE_Group * g, GRCORE_Region * r) {
+  GRCORE_Result result = GRCORE_OK;
+  GCU_MUTEX_LOCK(g->region_mutex);
+  if (g->nregions == g->regions_cap) {
+    size_t cap = g->regions_cap == 0 ? 8u : g->regions_cap * 2u;
+    const GRCORE_Allocator * a = &g->counting.allocator;
+    uint64_t before = grcore_counting_refusals(&g->counting);
+    GRCORE_Region ** grown = cap > SIZE_MAX / sizeof *grown
+        ? NULL
+        : a->malloc_fn(a->ctx, cap * sizeof *grown);
+    if (grown == NULL) {
+      result = refusal(&g->counting, before);
+    } else {
+      if (g->nregions != 0) {
+        memcpy(grown, g->regions, g->nregions * sizeof *grown);
+      }
+      a->free_fn(a->ctx, g->regions);
+      g->regions = grown;
+      g->regions_cap = cap;
+    }
+  }
+  if (result == GRCORE_OK) {
+    r->id = ++g->region_next_id;
+    g->regions[g->nregions] = r;
+    __atomic_store_n(&g->nregions, g->nregions + 1u, __ATOMIC_RELEASE);
+  }
+  GCU_MUTEX_UNLOCK(g->region_mutex);
+  return result;
+}
+
+/* Frees the region's memory and record. It is no longer in the list. */
+static void destroy(GRCORE_Region * r) {
+  GRCORE_Group * g = r->group;
+  if (r->reserved == 0) {
+    if (r->release != NULL) {
+      r->release(r->user, r->base); /* the host's memory, charged to no one here */
+    }
+  } else {
+    if (r->committed != 0) {
+      grcore_counting_uncharge(&g->counting, r->committed);
+      __atomic_sub_fetch(&g->region_bytes, (uint64_t)r->committed, __ATOMIC_RELAXED);
+    }
+    g->pages->unmap(g->pages->ctx, r->base, r->reserved);
+  }
+  GCU_MUTEX_DESTROY(r->mutex);
+  g->counting.allocator.free_fn(g->counting.allocator.ctx, r);
+}
+
+static GRCORE_Result make(GRCORE_Group * group, size_t length, size_t max_length,
+    GRCORE_Region ** out) {
+  const GRCORE_Allocator * a = &group->counting.allocator;
+  uint64_t before = grcore_counting_refusals(&group->counting);
+  GRCORE_Region * r = a->malloc_fn(a->ctx, sizeof *r);
+  if (r == NULL) {
+    return refusal(&group->counting, before);
+  }
+  memset(r, 0, sizeof *r);
+  if (GCU_MUTEX_CREATE(r->mutex) != 0) {
+    a->free_fn(a->ctx, r);
+    return GRCORE_ERR_OOM;
+  }
+  r->group = group;
+  r->max_length = max_length;
+  r->length = length;
+  r->refs = 1;
+  *out = r;
+  return GRCORE_OK;
+}
+
+static void unmake(GRCORE_Region * r) {
+  GCU_MUTEX_DESTROY(r->mutex);
+  r->group->counting.allocator.free_fn(r->group->counting.allocator.ctx, r);
+}
+
+GRCORE_Result grcore_region_create(GRCORE_Group * group, size_t length,
+    size_t max_length, GRCORE_Region ** out_region) {
+  if (group == NULL || out_region == NULL || max_length == 0 ||
+      max_length < length) {
+    return GRCORE_ERR_INVALID;
+  }
+  size_t page = group->pages->page_size;
+  size_t reserved;
+  size_t charge;
+  if (!round_to_pages(max_length, page, &reserved) ||
+      !round_to_pages(length, page, &charge)) {
+    return GRCORE_ERR_LIMIT;
+  }
+  GRCORE_Region * r;
+  GRCORE_Result result = make(group, length, max_length, &r);
+  if (result != GRCORE_OK) {
+    return result;
+  }
+  /* Address space only, through the default provider; a host's provider maps
+   * the whole maximum (b/region.h). */
+  r->reserving = group->pages == grcore_page_provider_default();
+  r->base = r->reserving ? grcore_page_reserve(reserved)
+                         : group->pages->map(group->pages->ctx, reserved);
+  if (r->base == NULL) {
+    unmake(r);
+    return GRCORE_ERR_OOM;
+  }
+  r->reserved = reserved;
+  if (charge != 0 && !grcore_counting_charge(&group->counting, charge)) {
+    group->pages->unmap(group->pages->ctx, r->base, reserved);
+    unmake(r);
+    return GRCORE_ERR_LIMIT;
+  }
+  if (charge != 0 && r->reserving && !grcore_page_commit(r->base, charge)) {
+    grcore_counting_uncharge(&group->counting, charge);
+    group->pages->unmap(group->pages->ctx, r->base, reserved);
+    unmake(r);
+    return GRCORE_ERR_OOM;
+  }
+  r->committed = charge;
+  __atomic_add_fetch(&group->region_bytes, (uint64_t)charge, __ATOMIC_RELAXED);
+  result = enlist(group, r);
+  if (result != GRCORE_OK) {
+    destroy(r);
+    return result;
+  }
+  *out_region = r;
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_region_create_external(GRCORE_Group * group, void * base,
+    size_t length, size_t max_length, GRCORE_RegionReleaseFn release,
+    void * user, GRCORE_Region ** out_region) {
+  if (group == NULL || base == NULL || out_region == NULL || max_length == 0 ||
+      max_length < length || (uintptr_t)base % 8u != 0) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_Region * r;
+  GRCORE_Result result = make(group, length, max_length, &r);
+  if (result != GRCORE_OK) {
+    return result;
+  }
+  r->base = base;
+  result = enlist(group, r);
+  if (result != GRCORE_OK) {
+    unmake(r); /* the host's memory is still the host's: no release */
+    return result;
+  }
+  r->release = release;
+  r->user = user;
+  *out_region = r;
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_region_retain(GRCORE_Region * region) {
+  if (region == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  __atomic_add_fetch(&region->refs, 1u, __ATOMIC_RELAXED);
+  return GRCORE_OK;
+}
+
+void grcore_region_release(GRCORE_Region * region) {
+  if (region == NULL) {
+    return;
+  }
+  GRCORE_Group * g = region->group;
+  bool last = false;
+  GCU_MUTEX_LOCK(g->region_mutex);
+  if (__atomic_sub_fetch(&region->refs, 1u, __ATOMIC_ACQ_REL) == 0) {
+    last = true;
+    for (size_t i = 0; i < g->nregions; i++) {
+      if (g->regions[i] == region) {
+        g->regions[i] = g->regions[g->nregions - 1u];
+        __atomic_store_n(&g->nregions, g->nregions - 1u, __ATOMIC_RELEASE);
+        break;
+      }
+    }
+  }
+  GCU_MUTEX_UNLOCK(g->region_mutex);
+  if (last) {
+    destroy(region);
+  }
+}
+
+void * grcore_region_data(const GRCORE_Region * region) {
+  return region == NULL ? NULL : region->base;
+}
+
+size_t grcore_region_length(const GRCORE_Region * region) {
+  return region == NULL ? 0 : __atomic_load_n(&region->length, __ATOMIC_ACQUIRE);
+}
+
+size_t grcore_region_max_length(const GRCORE_Region * region) {
+  return region == NULL ? 0 : region->max_length;
+}
+
+GRCORE_Result grcore_region_grow(GRCORE_Region * region, size_t new_length) {
+  if (region == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_Group * g = region->group;
+  GRCORE_Result result = GRCORE_OK;
+  GCU_MUTEX_LOCK(region->mutex);
+  size_t current = __atomic_load_n(&region->length, __ATOMIC_RELAXED);
+  size_t charge = region->committed;
+  if (new_length < current) {
+    result = GRCORE_ERR_INVALID;
+  } else if (new_length > region->max_length) {
+    result = GRCORE_ERR_LIMIT;
+  } else if (region->reserved != 0 &&
+      round_to_pages(new_length, g->pages->page_size, &charge) &&
+      charge > region->committed) {
+    size_t delta = charge - region->committed;
+    if (!grcore_counting_charge(&g->counting, delta)) {
+      result = GRCORE_ERR_LIMIT;
+    } else if (region->reserving &&
+        !grcore_page_commit(region->base + region->committed, delta)) {
+      grcore_counting_uncharge(&g->counting, delta);
+      result = GRCORE_ERR_OOM;
+    } else {
+      region->committed = charge;
+      __atomic_add_fetch(&g->region_bytes, (uint64_t)delta, __ATOMIC_RELAXED);
+    }
+  }
+  if (result == GRCORE_OK) {
+    /* Usable and charged before it is published. */
+    __atomic_store_n(&region->length, new_length, __ATOMIC_RELEASE);
+  }
+  GCU_MUTEX_UNLOCK(region->mutex);
+  return result;
+}
+
+GRCORE_RegionToken grcore_region_token(const GRCORE_Region * region) {
+  GRCORE_RegionToken t = {region == NULL ? 0u : region->id};
+  return t;
+}
+
+GRCORE_Result grcore_region_from_token(GRCORE_Group * group,
+    GRCORE_RegionToken token, GRCORE_Region ** out_region) {
+  if (group == NULL || out_region == NULL || token.id == 0) {
+    return GRCORE_ERR_INVALID;
+  }
+  GRCORE_Result result = GRCORE_ERR_INVALID;
+  GCU_MUTEX_LOCK(group->region_mutex);
+  for (size_t i = 0; i < group->nregions; i++) {
+    if (group->regions[i]->id == token.id) {
+      __atomic_add_fetch(&group->regions[i]->refs, 1u, __ATOMIC_RELAXED);
+      *out_region = group->regions[i];
+      result = GRCORE_OK;
+      break;
+    }
+  }
+  GCU_MUTEX_UNLOCK(group->region_mutex);
+  return result;
+}
+
+size_t grcore_group_region_count(const GRCORE_Group * group) {
+  return group == NULL ? 0 : __atomic_load_n(&group->nregions, __ATOMIC_ACQUIRE);
+}
+
+uint64_t grcore_group_region_bytes(const GRCORE_Group * group) {
+  return group == NULL ? 0 : __atomic_load_n(&group->region_bytes, __ATOMIC_RELAXED);
+}
+
+static bool context_ok(const GRCORE_Context * context) {
+  return context != NULL && grcore_context_owned_by_caller(context);
+}
+
+GRCORE_Result grcore_context_region_attach(GRCORE_Context * context,
+    GRCORE_Region * region) {
+  if (!context_ok(context) || region == NULL || region->group != context->group) {
+    return GRCORE_ERR_INVALID;
+  }
+  for (size_t i = 0; i < context->nregions; i++) {
+    if (context->regions[i] == region) {
+      return GRCORE_OK;
+    }
+  }
+  if (context->nregions == context->regions_cap) {
+    size_t cap = context->regions_cap == 0 ? 4u : context->regions_cap * 2u;
+    const GRCORE_Allocator * a = &context->counting.allocator;
+    uint64_t before = grcore_counting_refusals(&context->counting);
+    GRCORE_Region ** grown = cap > SIZE_MAX / sizeof *grown
+        ? NULL
+        : a->malloc_fn(a->ctx, cap * sizeof *grown);
+    if (grown == NULL) {
+      return refusal(&context->counting, before);
+    }
+    if (context->nregions != 0) {
+      memcpy(grown, context->regions, context->nregions * sizeof *grown);
+    }
+    a->free_fn(a->ctx, context->regions);
+    context->regions = grown;
+    context->regions_cap = cap;
+  }
+  (void)grcore_region_retain(region);
+  context->regions[context->nregions++] = region;
+  return GRCORE_OK;
+}
+
+GRCORE_Result grcore_context_region_detach(GRCORE_Context * context,
+    GRCORE_Region * region) {
+  if (!context_ok(context) || region == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  for (size_t i = 0; i < context->nregions; i++) {
+    if (context->regions[i] == region) {
+      context->regions[i] = context->regions[--context->nregions];
+      grcore_region_release(region);
+      return GRCORE_OK;
+    }
+  }
+  return GRCORE_ERR_INVALID;
+}
+
+size_t grcore_context_region_count(const GRCORE_Context * context) {
+  return context == NULL ? 0 : context->nregions;
+}
+
+void grcore_context_regions_free(GRCORE_Context * context) {
+  while (context->nregions != 0) {
+    grcore_region_release(context->regions[--context->nregions]);
+  }
+  const GRCORE_Allocator * a = &context->counting.allocator;
+  a->free_fn(a->ctx, context->regions);
+  context->regions = NULL;
+  context->regions_cap = 0;
+}

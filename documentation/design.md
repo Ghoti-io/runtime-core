@@ -2243,6 +2243,66 @@ the finalizer given a copy) and an engine's own checks (a value type with raw
 bytes and no copy operation is refused at registration, because the copy
 operation is in the engine's table).
 
+## B, part 7: shared byte regions (RC-10)
+
+A shared byte region is a block of memory that several contexts of one group
+read and write at once: the data block a SharedArrayBuffer implements. It
+belongs to the group, not to any context's heap, so no collector moves or
+frees it. `b/region.h` is the interface.
+
+**It never moves.** A region reserves its maximum length, rounded up to
+pages, when it is created, and grows by making more of that reservation
+usable. Its base address is fixed for its life, so a pointer an engine
+compiled or cached stays valid while another thread grows the region.
+
+**The length is published after the bytes are usable.** `grcore_region_grow`
+runs on any thread, serialized per region. It refuses a length past the
+maximum (`ERR_LIMIT`) and a shrink (`ERR_INVALID`, as growable buffers
+refuse one). It then commits the new pages and charges them to the group, and
+only then stores the length with release ordering. `grcore_region_length`
+reads it with acquire ordering. A reader that sees a length can therefore
+touch every byte below it, and a grow that is refused (by the group's limit,
+or by the pages) leaves the length where it was. New bytes read as zero.
+
+**Charged to the group, once.** The committed bytes, in whole pages, go on
+the group's meter, where the group's limit applies to them, and
+`grcore_group_region_bytes` reports them. They come off when the last
+reference goes, and never earlier.
+
+**References and membership.** The host holds references
+(`grcore_region_retain` and `_release`, any thread). A context that uses a
+region attaches it on its owner thread. Attaching takes one reference however
+many times it is repeated, detaching gives it back, and destroying the
+context detaches everything it still holds. A region of another group is
+refused. A group cannot be destroyed while a region lives. A context with a
+region attached cannot be snapshotted or restored, because shared memory is
+no one context's state to save or replace.
+
+**Tokens.** `grcore_region_token` names a region with a 64-bit id from a
+counter that never reissues, unique in its group for the group's life.
+`grcore_region_from_token` finds the live region with that id and returns it
+with a new reference. A message carries a token from one context to another
+instead of a pointer, and a stale token or another group's token is refused.
+
+**External regions.** `grcore_region_create_external` registers memory the
+host owns, already usable up to its maximum, at an 8-byte-aligned address.
+Nothing is charged (the host's library pays for it), `grow` only publishes a
+larger length, and the host's `release` runs once, when the last reference
+goes.
+
+**Reservation needs the default page provider.** Reserving address space and
+committing it later are private to the default provider: `PROT_NONE` then
+`mprotect` on POSIX, `MEM_RESERVE` then `MEM_COMMIT` on Windows. A group with
+a host's own provider gets the region mapped whole through that provider's
+`map`, and is still charged only for the length it has grown to.
+
+**Rejected: reserve and commit as new provider members.** Adding them at the
+end of `GRCORE_PageProvider` would make every existing five-member
+initializer of the struct a partial one, which
+`-Wmissing-field-initializers` refuses under `-Werror` in every library that
+builds a provider. Mapping the maximum through `map` costs a host's provider
+address space, not charged memory.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

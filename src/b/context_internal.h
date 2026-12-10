@@ -223,6 +223,11 @@ struct GRCORE_Context {
   uint32_t persistent_revoked;    ///< REVOKED tombstones not yet released.
   uint32_t persistent_free;
   uint32_t persistent_limit;
+  /** The shared regions this context has attached (RC-10, region.c); each
+   *  holds one reference. Owner thread only. */
+  struct GRCORE_Region ** regions;
+  size_t nregions;
+  size_t regions_cap;
   uint64_t persistent_generation; ///< The last generation issued.
   uint32_t * persistent_young;    ///< Indices created or set since the last age.
   uint32_t persistent_young_count;
@@ -279,6 +284,9 @@ static inline bool grcore_context_owned_inline(const GRCORE_Context * context) {
 }
 
 /** @brief Whether the calling thread owns the context (acquire load). */
+/** Releases every region the context has attached, and its list (region.c). */
+void grcore_context_regions_free(GRCORE_Context * context);
+
 bool grcore_context_owned_by_caller(const GRCORE_Context * context);
 
 /**

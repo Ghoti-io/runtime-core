@@ -32,6 +32,8 @@
 #include "account_internal.h"
 #include "handles_internal.h"
 
+#include <ghoti.io/cutil/mutex.h>
+
 #include <ghoti.io/runtime-core/b/group.h>
 
 #ifdef __cplusplus
@@ -51,7 +53,25 @@ struct GRCORE_Group {
   /** Bytes charged with grcore_group_charge() and not released; touched only
    * through `__atomic`. */
   GRCORE_ALIGN8 uint64_t charged;
+  /* Shared regions (RC-10, region.c). The list and the id counter are under
+   * `region_mutex`; `nregions` is also read with an acquire load. */
+  GCU_MUTEX_T region_mutex;
+  struct GRCORE_Region ** regions;
+  size_t nregions;
+  size_t regions_cap;
+  uint64_t region_next_id;
+  /** Bytes the regions are charged for; touched only through `__atomic`. */
+  GRCORE_ALIGN8 uint64_t region_bytes;
 };
+
+/** Address space of `size` bytes (a multiple of the default page size) from
+ *  the default provider, neither readable nor writable; released with the
+ *  default provider's `unmap`. NULL on failure. */
+void * grcore_page_reserve(size_t size);
+
+/** Makes a page-aligned range of a reservation readable, writable and
+ *  zero-filled. */
+bool grcore_page_commit(void * ptr, size_t size);
 
 /** @brief The next draw of the group's sequence: a new context's seed. */
 uint64_t grcore_group_next_seed(GRCORE_Group * group);

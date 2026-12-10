@@ -28,6 +28,8 @@
 
 #include "group_internal.h"
 
+#include <ghoti.io/runtime-core/b/region.h>
+
 GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
     const GRCORE_PageProvider * pages, GRCORE_Group ** out_group) {
   if (out_group == NULL) {
@@ -53,13 +55,23 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   g->ports = 0;
   g->seed_counter = 0;
   g->charged = 0;
+  g->regions = NULL;
+  g->nregions = 0;
+  g->regions_cap = 0;
+  g->region_next_id = 0;
+  g->region_bytes = 0;
   if (!grcore_entropy(&g->master_seed, sizeof g->master_seed)) {
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_IO;
   }
+  if (GCU_MUTEX_CREATE(g->region_mutex) != 0) {
+    allocator->free_fn(allocator->ctx, g);
+    return GRCORE_ERR_OOM;
+  }
   grcore_meter_init(&g->meter);
   grcore_counting_init(&g->counting, &g->meter, allocator, pages);
   if (grcore_handles_table_init(&g->handles, g) != GRCORE_OK) {
+    GCU_MUTEX_DESTROY(g->region_mutex);
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_OOM;
   }
@@ -70,10 +82,15 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
 GRCORE_Result grcore_group_destroy(GRCORE_Group * group) {
   if (group == NULL || grcore_group_context_count(group) != 0 ||
       grcore_group_port_count(group) != 0 ||
-      grcore_group_memory_charged(group) != 0) {
+      grcore_group_memory_charged(group) != 0 ||
+      grcore_group_region_count(group) != 0) {
     return GRCORE_ERR_INVALID;
   }
   grcore_handles_table_destroy(&group->handles);
+  if (group->regions != NULL) {
+    group->counting.allocator.free_fn(group->counting.allocator.ctx, group->regions);
+  }
+  GCU_MUTEX_DESTROY(group->region_mutex);
   group->allocator->free_fn(group->allocator->ctx, group);
   return GRCORE_OK;
 }
