@@ -261,11 +261,21 @@ static bool over_memory_budget(const GRCORE_Context * c) {
   return limit != GRCORE_UNLIMITED && grcore_meter_in_use(&c->meter) > limit;
 }
 
+/* Which poll this is, which decides what a pause verdict becomes. */
+typedef enum {
+  POLL_GUEST,          ///< A guest frame's poll: it takes a pause.
+  POLL_RUNTIME,        ///< grcore_runtime_poll: it defers a pause (RC-4).
+  POLL_RUNTIME_OPAQUE  ///< grcore_runtime_poll_opaque: a pause is an unwind.
+} PollKind;
+
 /* How a slow poll treats a pause: a guest poll takes it; a runtime poll
- * defers it to the next guest poll (RC-4). A pause inside a nested activation
- * that is not resumable is an unwind for either (AD-5). */
+ * defers it to the next guest poll (RC-4); an opaque runtime poll, made from
+ * an operation that cannot pause, unwinds with the limit, as a nested
+ * activation that cannot pause does (AD-5). A pause inside a nested
+ * activation that is not resumable is an unwind for every kind. */
 static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
-    bool allow_pause, GRCORE_Result * result) {
+    PollKind kind, GRCORE_Result * result) {
+  bool allow_pause = kind == POLL_GUEST;
   if (!grcore_context_owned_by_caller(c) ||
       c->config != GRCORE_CONFIG_RUNNING) {
     /* Nothing is changed, except that the owner may read why. */
@@ -295,7 +305,7 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
   /* A pause cannot return to the host from inside a nested activation
    * (AD-5), so there it is an unwind; a runtime poll defers a pause, and the
    * guest poll that takes it decides. */
-  bool runtime = !allow_pause;
+  bool runtime = kind == POLL_RUNTIME;
   bool nested_refuses = c->nested != 0 && c->nested != c->resumable_boundaries;
   allow_pause = allow_pause && !nested_refuses;
 
@@ -398,7 +408,7 @@ GRCORE_Verdict grcore_poll(GRCORE_Context * context, GRCORE_Location location) {
     return GRCORE_VERDICT_CONTINUE;
   }
   GRCORE_Result ignored;
-  return poll_slow(context, location, true, &ignored);
+  return poll_slow(context, location, POLL_GUEST, &ignored);
 }
 
 GRCORE_Verdict grcore_allocation_poll(
@@ -409,12 +419,12 @@ GRCORE_Verdict grcore_allocation_poll(
   GRCORE_Result ignored;
   if (!grcore_context_owned_by_caller(context)) {
     /* Refused there, writing nothing: the context is another thread's. */
-    return poll_slow(context, location, true, &ignored);
+    return poll_slow(context, location, POLL_GUEST, &ignored);
   }
   /* Always the slow path: nothing need be pending for an allocation to have
    * been refused. poll_slow refuses a poll outside a run. */
   context->allocation_poll = true;
-  GRCORE_Verdict verdict = poll_slow(context, location, true, &ignored);
+  GRCORE_Verdict verdict = poll_slow(context, location, POLL_GUEST, &ignored);
   context->allocation_poll = false;
   return verdict;
 }
@@ -434,7 +444,24 @@ GRCORE_Result grcore_runtime_poll(
     return GRCORE_OK;
   }
   GRCORE_Result result;
-  poll_slow(context, location, false, &result);
+  poll_slow(context, location, POLL_RUNTIME, &result);
+  return result;
+}
+
+GRCORE_Result grcore_runtime_poll_opaque(
+    GRCORE_Context * context, uint64_t work, GRCORE_Location location) {
+  if (context == NULL || !grcore_context_owned_by_caller(context)) {
+    return GRCORE_ERR_INVALID;
+  }
+  grcore_context_charge_fuel(context, work);
+  if (context->runtime_poll_note != NULL) {
+    context->runtime_poll_note(context);
+  }
+  if (__atomic_load_n(&context->request_word, __ATOMIC_RELAXED) == 0) {
+    return GRCORE_OK;
+  }
+  GRCORE_Result result;
+  poll_slow(context, location, POLL_RUNTIME_OPAQUE, &result);
   return result;
 }
 

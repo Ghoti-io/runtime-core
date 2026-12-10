@@ -442,6 +442,20 @@ the moment fell inside a sort or a regex, which is most moments in some
 programs, and it made the outcome of a run depend on where the native's work
 units fell. A deferred pause costs a flag and a re-post.
 
+**An operation that cannot pause calls the opaque runtime poll.** Deferring
+is right only where the native will reach a point it can stop at. Some work
+the guest sizes runs inside one step the engine cannot leave: a copy, a
+repetition or a comparison inside one instruction of an engine that pauses
+only between instructions, or a host callback's own polling. A pause deferred
+there waits for all of that work, which the program controls, so the
+operation would be stopped only by terminate or the memory budget.
+`grcore_runtime_poll_opaque` is the poll for such an operation. It is the
+runtime poll with AD-5's rule for a nested activation that cannot pause: a
+pause verdict, including one an earlier runtime poll deferred, becomes an
+unwind with `ERR_LIMIT`, and the keys that asked stay readable as the reason.
+An engine that can abandon the operation and re-run it on resume (rolling
+back what it did) is resumable, and uses the deferring poll instead.
+
 **Fuel, depth.** Fuel is exhausted when *more* has been used than the budget,
 so a budget of N pays for exactly N units. Use is kept when the budget is
 raised, so raising by k buys k more. Depth is enforced where it is entered

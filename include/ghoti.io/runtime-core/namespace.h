@@ -468,6 +468,7 @@
 #define grcore_value_codec_valid GHOTIIO_RUNTIME_CORE(grcore_value_codec_valid)
 #define grcore_run GHOTIIO_RUNTIME_CORE(grcore_run)
 #define grcore_runtime_poll GHOTIIO_RUNTIME_CORE(grcore_runtime_poll)
+#define grcore_runtime_poll_opaque GHOTIIO_RUNTIME_CORE(grcore_runtime_poll_opaque)
 #define grcore_context_pause_deferred GHOTIIO_RUNTIME_CORE(grcore_context_pause_deferred)
 #define grcore_allocation_poll GHOTIIO_RUNTIME_CORE(grcore_allocation_poll)
 #define grcore_context_repost_verdict_requests GHOTIIO_RUNTIME_CORE(grcore_context_repost_verdict_requests)

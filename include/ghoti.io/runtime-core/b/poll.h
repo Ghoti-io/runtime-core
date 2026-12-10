@@ -140,6 +140,35 @@ GRCORE_API GRCORE_Result grcore_runtime_poll(
     GRCORE_Context * context, uint64_t work, GRCORE_Location location);
 
 /**
+ * @brief The poll for an engine operation that cannot pause: charges `work`,
+ *   then polls; it continues or unwinds, and a pause is an unwind.
+ *
+ * Some work the guest sizes runs inside one step that the engine cannot
+ * leave and come back to: a copy, a repetition or a comparison inside one
+ * instruction, a host callback's own polling. Deferring a pause there (as
+ * ::grcore_runtime_poll does) would let that work run to its end, which the
+ * program controls, before the pause is taken. So this poll treats the
+ * operation as a nested activation that cannot pause is treated (AD-5): a
+ * pause verdict becomes an unwind with ::GRCORE_ERR_LIMIT, and the keys that
+ * asked for the pause stay readable as the reason
+ * (::grcore_context_unwind_reason reads ::GRCORE_UNWIND_VERDICT). A pause an
+ * earlier ::grcore_runtime_poll deferred is asked again here, and unwinds
+ * too. Terminate and the budget unwinds act as they do for every poll.
+ *
+ * An operation that can stop at a work-unit boundary and be resumed calls
+ * ::grcore_runtime_poll instead, and returns its engine's `PENDING` when
+ * ::grcore_context_pause_deferred says a pause is owed.
+ *
+ * @param context The context.
+ * @param work The fuel to charge for the work done since the last call.
+ * @param location Where in the operation; passed to the handlers.
+ * @return ::GRCORE_OK to continue, or the unwind's result; ::GRCORE_ERR_INVALID
+ *   for NULL or a thread that does not own the context.
+ */
+GRCORE_API GRCORE_Result grcore_runtime_poll_opaque(
+    GRCORE_Context * context, uint64_t work, GRCORE_Location location);
+
+/**
  * @brief The poll an engine takes after an allocation of its own was refused
  *   (RC-5, AD-21).
  *

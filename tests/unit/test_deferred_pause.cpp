@@ -12,6 +12,7 @@
 
 #include "../../src/b/context_internal.h"
 
+#include <thread>
 #include <vector>
 
 namespace {
@@ -259,6 +260,81 @@ TEST(DeferredPause, TerminateStopsALongNativeAtItsNextRuntimePoll) {
   GRCORE_Outcome outcome;
   EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
   EXPECT_EQ(units, 10u);
+}
+
+/* ---- The opaque runtime poll -------------------------------------------- */
+
+TEST(OpaquePoll, APauseInAnOperationThatCannotPauseIsALimitUnwindWithItsKeys) {
+  RunWorld w(5);
+  Acts acts;
+  ASSERT_EQ(grcore_context_register(w.ctx, &kActRecord, &acts), GRCORE_OK);
+  GRCORE_Result native = GRCORE_OK;
+  bool owed = true;
+  Fn fn{[&](GRCORE_Context * c) {
+    native = grcore_runtime_poll_opaque(c, 6, GRCORE_HERE);
+    owed = grcore_context_pause_deferred(c);
+    return GRCORE_STEP_UNWOUND;
+  }};
+  GRCORE_Outcome outcome;
+  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
+  EXPECT_EQ(native, GRCORE_ERR_LIMIT) << "not deferred: the work would run to its end";
+  EXPECT_FALSE(owed);
+  EXPECT_EQ(grcore_context_unwind_reason(w.ctx), GRCORE_UNWIND_VERDICT);
+  ASSERT_EQ(grcore_context_pause_key_count(w.ctx), 1u);
+  EXPECT_EQ(grcore_context_pause_key(w.ctx, 0), grcore_core_key(GRCORE_REQUEST_FUEL))
+      << "the reason is the key that asked to pause";
+  EXPECT_EQ(acts.told, (std::vector<GRCORE_Verdict>{GRCORE_VERDICT_UNWIND}))
+      << "ACT handlers are told the unwind, once";
+}
+
+TEST(OpaquePoll, APauseAnEarlierRuntimePollDeferredUnwindsHere) {
+  RunWorld w;
+  Service s;
+  ASSERT_EQ(grcore_context_register(w.ctx, &kServiceKey, &s), GRCORE_OK);
+  ASSERT_EQ(grcore_context_request_kind(w.ctx, &kServiceKey, &s.kind), GRCORE_OK);
+  GRCORE_Port * p;
+  ASSERT_EQ(grcore_context_port(w.ctx, &p), GRCORE_OK);
+  ASSERT_EQ(grcore_port_post(p, s.kind), GRCORE_OK);
+  GRCORE_Result deferring = GRCORE_ERR_INTERNAL;
+  GRCORE_Result opaque = GRCORE_OK;
+  Fn fn{[&](GRCORE_Context * c) {
+    deferring = grcore_runtime_poll(c, 0, GRCORE_HERE);
+    opaque = grcore_runtime_poll_opaque(c, 0, GRCORE_HERE);
+    return GRCORE_STEP_UNWOUND;
+  }};
+  GRCORE_Outcome outcome;
+  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
+  EXPECT_EQ(deferring, GRCORE_OK);
+  EXPECT_EQ(opaque, GRCORE_ERR_LIMIT) << "the owed pause is asked again, and cannot be taken";
+  EXPECT_EQ(s.asked, 2);
+  grcore_port_release(p);
+}
+
+TEST(OpaquePoll, ItContinuesWhileNothingAsksAndTerminateAndTheOwnerRuleHold) {
+  RunWorld w;
+  uint64_t units = 0;
+  GRCORE_Result other_thread = GRCORE_OK;
+  Fn fn{[&](GRCORE_Context * c) {
+    std::thread([&] { other_thread = grcore_runtime_poll_opaque(c, 1, GRCORE_HERE); }).join();
+    for (;;) {
+      units++;
+      if (units == 10) {
+        EXPECT_EQ(grcore_context_terminate(c), GRCORE_OK);
+      }
+      if (grcore_runtime_poll_opaque(c, 1, GRCORE_HERE) != GRCORE_OK) {
+        return GRCORE_STEP_UNWOUND;
+      }
+      if (units > 1000) {
+        return GRCORE_STEP_FINISHED;
+      }
+    }
+  }};
+  GRCORE_Outcome outcome;
+  EXPECT_EQ(grcore_run(w.ctx, fn_entry, &fn, &outcome), GRCORE_ERR_LIMIT);
+  EXPECT_EQ(units, 10u);
+  EXPECT_EQ(other_thread, GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_fuel_used(w.ctx), 10u) << "work is charged; the other thread charged none";
+  EXPECT_EQ(grcore_runtime_poll_opaque(nullptr, 1, GRCORE_HERE), GRCORE_ERR_INVALID);
 }
 
 int main(int argc, char ** argv) {
