@@ -77,6 +77,7 @@
 #include <ghoti.io/runtime-core/b/persistent.h>
 #include <ghoti.io/runtime-core/b/charge.h>
 #include <ghoti.io/runtime-core/b/region.h>
+#include <ghoti.io/runtime-core/b/typereg.h>
 #include <ghoti.io/runtime-core/b/options.h>
 #include <ghoti.io/runtime-core/b/page.h>
 #include <ghoti.io/runtime-core/b/poll.h>

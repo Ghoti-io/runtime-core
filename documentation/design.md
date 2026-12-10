@@ -2355,6 +2355,47 @@ refuses exactly when `grcore_group_busy` is not idle, so the reason the host
 reads is the reason destroy acted on. It is a query, and like destroy it
 assumes the host has stopped taking new holds.
 
+## B, part 10: type registries (RC-8)
+
+A host type (part 6) is used through a registry: `b/typereg.h`. The host
+fills a registry with descriptors, seals it, and attaches it to the contexts
+that use its types. A sealed registry never changes, so it is shared across
+threads and contexts without a lock, and it belongs to none of them: it is
+allocated from the allocator given at create, on no context's meter, and
+lives while anything holds a reference.
+
+**Identity is a tuple, never an address.** A type is (registry id,
+generation, name, version). Ids come from a process-wide 64-bit counter that
+never reissues one, so two registries that each define `point` version 1
+define two types, and a type freed and reallocated at the same address is
+still a different type. A registry is replaced by its next generation: the
+same id and the next generation, filled and sealed afresh. Anything keyed by
+the old tuple (an inline cache, a snapshot reference) misses, and nothing
+that holds the old generation is disturbed.
+
+**One meaning per name in a context.** A context refuses to attach a
+registry that defines a name and version another attached registry defines
+with a different table hash (`grcore_host_type_hash`, which covers only
+declared metadata). Two registries that agree may both be attached; a
+restore resolves a name and version in attach order.
+
+**Affinity.** A registry holding a type that is not thread-safe is bound,
+with a compare-and-swap, to the first context that attaches it, and is
+refused elsewhere until that context detaches it or is destroyed. The bind is
+the last step of an attach, after everything that can fail, so a refused
+attach never leaves it bound.
+
+**Pins are released last.** An engine pins a type's registry when the first
+instance of a type of it enters the context's heap. A pinned registry cannot
+be detached. Context destroy releases pins and attachments after every slot
+destructor has run, so a finalizer of the context's heap may still read its
+type, even when the host has already dropped its own reference.
+
+**The descriptor is referenced, not copied.** The engine owns its table's
+layout, which core does not know, so core keeps the address and requires the
+descriptor to stay alive and unchanged while the registry lives. The name is
+copied, because the identity hands it out.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

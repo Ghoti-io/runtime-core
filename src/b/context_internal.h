@@ -84,6 +84,12 @@ typedef struct GRCORE_RootEntry {
   void * value;
 } GRCORE_RootEntry;
 
+/** A registry a context has attached (RC-8, typereg.c). */
+typedef struct GRCORE_ContextRegistry {
+  struct GRCORE_TypeRegistry * registry; ///< One reference, the attachment's.
+  bool pinned; ///< An instance of a type of it entered the heap.
+} GRCORE_ContextRegistry;
+
 struct GRCORE_Context {
   GRCORE_Group * group;
   GRCORE_Options * options; ///< The context's own copy.
@@ -231,6 +237,11 @@ struct GRCORE_Context {
   /** Bytes charged with grcore_context_charge_external and not released or
    *  detached (RC-22, charge.c); on the meter too. Owner thread only. */
   uint64_t external_bytes;
+  /** The type registries attached, in attach order (RC-8, typereg.c);
+   *  released last at destroy. Owner thread only. */
+  GRCORE_ContextRegistry * typereg;
+  size_t ntypereg;
+  size_t typereg_cap;
   uint64_t persistent_generation; ///< The last generation issued.
   uint32_t * persistent_young;    ///< Indices created or set since the last age.
   uint32_t persistent_young_count;
@@ -287,6 +298,10 @@ static inline bool grcore_context_owned_inline(const GRCORE_Context * context) {
 }
 
 /** @brief Whether the calling thread owns the context (acquire load). */
+/** Releases every registry attachment and pin of a context being destroyed,
+ *  after everything else that could read a type (typereg.c). */
+void grcore_context_registries_free(GRCORE_Context * context);
+
 /** Releases every region the context has attached, and its list (region.c). */
 void grcore_context_regions_free(GRCORE_Context * context);
 

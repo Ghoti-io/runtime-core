@@ -159,6 +159,9 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
   c->nregions = 0;
   c->regions_cap = 0;
   c->external_bytes = 0;
+  c->typereg = NULL;
+  c->ntypereg = 0;
+  c->typereg_cap = 0;
   c->depth_limit[GRCORE_DEPTH_NATIVE] =
       grcore_options_get_native_depth(c->options);
   c->unwind_result = GRCORE_OK;
@@ -209,6 +212,9 @@ GRCORE_Result grcore_context_destroy(GRCORE_Context * context) {
       context->counting.allocator.ctx, context->roots);
   grcore_persistent_free(context);
   grcore_context_regions_free(context);
+  /* Last: a slot destructor, and so a heap finalizer, may still read a type
+   * of a pinned registry (AD-20, AD-22). */
+  grcore_context_registries_free(context);
   a->free_fn(a->ctx, context->registrations);
   a->free_fn(a->ctx, context->kind_keys);
   a->free_fn(a->ctx, context->poll_overflow);
