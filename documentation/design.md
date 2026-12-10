@@ -2365,6 +2365,18 @@ caller has the length it read with acquire ordering and knows the alignment
 its language demands, and this is the interpreter's hot path, which a JIT will
 replace with the same instructions in line.
 
+The atomic operations (`Atomics.load`, `store`, `add`, `sub`, `and`, `or`,
+`xor`, `exchange`, `compareExchange`, and Wasm's atomic loads, stores,
+read-modify-writes and `cmpxchg`) are sequentially consistent: there is one
+order of all of them that every thread agrees on, which is what both
+specifications require of them. Each returns the value the element held
+before it, and compare-exchange returns what it found whether or not it
+wrote, because that value, not a flag, is what both languages hand back.
+`grcore_shared_is_lock_free` gives `Atomics.isLockFree`'s answer: true for 1,
+2, 4 and 8 bytes. Waiting on an element and notifying it are the group's wait
+table, not this module: a wait has to stop for a pause or a termination of the
+waiting context, which only the group can see.
+
 **Rejected: `memcpy` for bulk copies.** It is faster, but it is free to copy a
 byte at a time or to read a word twice, so another thread could see half an
 element, which both specifications forbid.

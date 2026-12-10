@@ -36,6 +36,8 @@
  * - **Bulk copies and fills** (`TypedArray.prototype.set`, `copyWithin`,
  *   `fill`, `memory.copy`, `memory.fill`) are the same relaxed accesses one
  *   element at a time, so a copy never tears an element either.
+ * - **Atomics** (`Atomics.add` and the rest, Wasm's atomic instructions) are
+ *   sequentially consistent and also never tear.
  *
  * The operations are cutil's fixed-width atomics, which do not build unless
  * 1, 2, 4 and 8-byte atomics are lock-free on the target, so neither does
@@ -53,6 +55,7 @@
 
 #include <ghoti.io/runtime-core/core.h>
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -120,6 +123,57 @@ GRCORE_API GRCORE_Result grcore_shared_copy(void * destination,
  */
 GRCORE_API GRCORE_Result grcore_shared_fill(void * destination, uint64_t value,
     size_t count, size_t element);
+
+
+/*
+ * Atomics: sequentially consistent operations on one element (ECMA-262's
+ * `Atomics` and the WebAssembly threads proposal's atomic instructions). Every
+ * one of them is ordered with every other one, on every thread, in one total
+ * order, and each reads and writes its element whole. Each read-modify-write
+ * returns the value the element held before it; arithmetic wraps. Waiting on
+ * an element is not here: that is the group's wait table.
+ */
+
+#define GRCORE_SHARED_DECLARE_ATOMICS(W) \
+  GRCORE_API uint##W##_t grcore_shared_atomic_load_u##W(const uint##W##_t * address); \
+  GRCORE_API void grcore_shared_atomic_store_u##W(uint##W##_t * address, uint##W##_t value); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_exchange_u##W(uint##W##_t * address, uint##W##_t value); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_add_u##W(uint##W##_t * address, uint##W##_t operand); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_sub_u##W(uint##W##_t * address, uint##W##_t operand); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_and_u##W(uint##W##_t * address, uint##W##_t operand); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_or_u##W(uint##W##_t * address, uint##W##_t operand); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_xor_u##W(uint##W##_t * address, uint##W##_t operand); \
+  GRCORE_API uint##W##_t grcore_shared_atomic_compare_exchange_u##W(uint##W##_t * address, \
+      uint##W##_t expected, uint##W##_t replacement);
+
+/**
+ * @brief The sequentially consistent operations, at widths 8, 16, 32 and 64.
+ *
+ * `grcore_shared_atomic_load_u32(address)` and the rest. Each address is
+ * aligned to its width and inside the region, as the caller has checked.
+ * `compare_exchange` writes `replacement` only if the element held
+ * `expected`, and returns what the element held either way: the caller
+ * compares it with `expected` to learn which happened, which is the value
+ * both `Atomics.compareExchange` and Wasm's `cmpxchg` return.
+ */
+GRCORE_SHARED_DECLARE_ATOMICS(8)
+GRCORE_SHARED_DECLARE_ATOMICS(16)
+GRCORE_SHARED_DECLARE_ATOMICS(32)
+GRCORE_SHARED_DECLARE_ATOMICS(64)
+
+#undef GRCORE_SHARED_DECLARE_ATOMICS
+
+/**
+ * @brief Whether an atomic operation of `width` bytes is lock-free.
+ *
+ * True for 1, 2, 4 and 8 on every target this library builds for (it does not
+ * build elsewhere), false for any other width. This is the answer
+ * `Atomics.isLockFree` gives.
+ *
+ * @param width The width in bytes.
+ * @return Whether it is one of the four.
+ */
+GRCORE_API bool grcore_shared_is_lock_free(size_t width);
 
 #ifdef __cplusplus
 }

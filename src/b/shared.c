@@ -145,3 +145,43 @@ GRCORE_Result grcore_shared_fill(void * destination, uint64_t value,
   }
   return GRCORE_OK;
 }
+
+#define GRCORE_SHARED_ATOMICS(W) \
+  uint##W##_t grcore_shared_atomic_load_u##W(const uint##W##_t * address) { \
+    return gcu_atomic_load_u##W(address); \
+  } \
+  void grcore_shared_atomic_store_u##W(uint##W##_t * address, uint##W##_t value) { \
+    gcu_atomic_store_u##W(address, value); \
+  } \
+  uint##W##_t grcore_shared_atomic_exchange_u##W(uint##W##_t * address, uint##W##_t value) { \
+    return gcu_atomic_exchange_u##W(address, value); \
+  } \
+  uint##W##_t grcore_shared_atomic_add_u##W(uint##W##_t * address, uint##W##_t operand) { \
+    return gcu_atomic_fetch_add_u##W(address, operand); \
+  } \
+  uint##W##_t grcore_shared_atomic_sub_u##W(uint##W##_t * address, uint##W##_t operand) { \
+    return gcu_atomic_fetch_sub_u##W(address, operand); \
+  } \
+  uint##W##_t grcore_shared_atomic_and_u##W(uint##W##_t * address, uint##W##_t operand) { \
+    return gcu_atomic_fetch_and_u##W(address, operand); \
+  } \
+  uint##W##_t grcore_shared_atomic_or_u##W(uint##W##_t * address, uint##W##_t operand) { \
+    return gcu_atomic_fetch_or_u##W(address, operand); \
+  } \
+  uint##W##_t grcore_shared_atomic_xor_u##W(uint##W##_t * address, uint##W##_t operand) { \
+    return gcu_atomic_fetch_xor_u##W(address, operand); \
+  } \
+  uint##W##_t grcore_shared_atomic_compare_exchange_u##W(uint##W##_t * address, \
+      uint##W##_t expected, uint##W##_t replacement) { \
+    gcu_atomic_compare_exchange_u##W(address, &expected, replacement); \
+    return expected; \
+  }
+
+GRCORE_SHARED_ATOMICS(8)
+GRCORE_SHARED_ATOMICS(16)
+GRCORE_SHARED_ATOMICS(32)
+GRCORE_SHARED_ATOMICS(64)
+
+bool grcore_shared_is_lock_free(size_t width) {
+  return gcu_atomic_is_lock_free(width);
+}

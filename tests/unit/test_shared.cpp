@@ -143,6 +143,153 @@ TEST(Shared, AContendedElementIsNeverSeenTornAndNoAccessRaces) {
   EXPECT_EQ(torn, 0u);
 }
 
+namespace {
+
+template <typename T>
+struct AtomicOps;
+
+#define ATOMIC_OPS(W) \
+  template <> \
+  struct AtomicOps<uint##W##_t> { \
+    static uint##W##_t load(const uint##W##_t * a) { return grcore_shared_atomic_load_u##W(a); } \
+    static void store(uint##W##_t * a, uint##W##_t v) { grcore_shared_atomic_store_u##W(a, v); } \
+    static uint##W##_t exchange(uint##W##_t * a, uint##W##_t v) { return grcore_shared_atomic_exchange_u##W(a, v); } \
+    static uint##W##_t add(uint##W##_t * a, uint##W##_t v) { return grcore_shared_atomic_add_u##W(a, v); } \
+    static uint##W##_t sub(uint##W##_t * a, uint##W##_t v) { return grcore_shared_atomic_sub_u##W(a, v); } \
+    static uint##W##_t and_(uint##W##_t * a, uint##W##_t v) { return grcore_shared_atomic_and_u##W(a, v); } \
+    static uint##W##_t or_(uint##W##_t * a, uint##W##_t v) { return grcore_shared_atomic_or_u##W(a, v); } \
+    static uint##W##_t xor_(uint##W##_t * a, uint##W##_t v) { return grcore_shared_atomic_xor_u##W(a, v); } \
+    static uint##W##_t cas(uint##W##_t * a, uint##W##_t e, uint##W##_t r) { \
+      return grcore_shared_atomic_compare_exchange_u##W(a, e, r); \
+    } \
+  };
+ATOMIC_OPS(8)
+ATOMIC_OPS(16)
+ATOMIC_OPS(32)
+ATOMIC_OPS(64)
+#undef ATOMIC_OPS
+
+// Each operation returns the old value and leaves the right new one, the
+// neighbours untouched; values reach the top bit so a narrower operation shows.
+template <typename T>
+void check_atomic_width() {
+  using A = AtomicOps<T>;
+  const T top = static_cast<T>(T(1) << (sizeof(T) * 8 - 1));
+  const T ones = static_cast<T>(~T(0));
+  alignas(8) T cell[3] = {T(0x5A), T(0), T(0x5A)};
+  T * x = &cell[1];
+  A::store(x, static_cast<T>(top | 3));
+  EXPECT_EQ(A::load(x), static_cast<T>(top | 3));
+  EXPECT_EQ(A::exchange(x, T(10)), static_cast<T>(top | 3));
+  EXPECT_EQ(A::add(x, ones), T(10)) << "adding all ones subtracts one";
+  EXPECT_EQ(A::load(x), T(9));
+  EXPECT_EQ(A::sub(x, T(10)), T(9));
+  EXPECT_EQ(A::load(x), ones) << "wraps";
+  EXPECT_EQ(A::and_(x, static_cast<T>(top | 6)), ones);
+  EXPECT_EQ(A::load(x), static_cast<T>(top | 6));
+  EXPECT_EQ(A::or_(x, T(1)), static_cast<T>(top | 6));
+  EXPECT_EQ(A::load(x), static_cast<T>(top | 7));
+  EXPECT_EQ(A::xor_(x, static_cast<T>(top | 2)), static_cast<T>(top | 7));
+  EXPECT_EQ(A::load(x), T(5));
+  EXPECT_EQ(A::cas(x, T(4), T(99)), T(5)) << "a failed exchange returns what it found";
+  EXPECT_EQ(A::load(x), T(5)) << "and writes nothing";
+  EXPECT_EQ(A::cas(x, T(5), top), T(5)) << "a successful one returns the expected value";
+  EXPECT_EQ(A::load(x), top);
+  EXPECT_EQ(cell[0], T(0x5A));
+  EXPECT_EQ(cell[2], T(0x5A));
+}
+
+template <typename T>
+void check_atomic_contention() {
+  using A = AtomicOps<T>;
+  alignas(8) T x = 0;
+  alignas(8) T y = 0;
+  constexpr int threads = 4;
+  constexpr int rounds = 20000;
+  std::vector<std::thread> pool;
+  for (int t = 0; t < threads; t++) {
+    pool.emplace_back([&] {
+      for (int i = 0; i < rounds; i++) {
+        A::add(&x, T(3));
+        A::sub(&x, T(2));
+        // An increment by compare-exchange: lost unless the found value is right.
+        T seen = A::load(&y);
+        for (;;) {
+          T found = A::cas(&y, seen, static_cast<T>(seen + 1));
+          if (found == seen) {
+            break;
+          }
+          seen = found;
+        }
+      }
+    });
+  }
+  for (auto & t : pool) {
+    t.join();
+  }
+  EXPECT_EQ(A::load(&x), static_cast<T>(threads * rounds));
+  EXPECT_EQ(A::load(&y), static_cast<T>(threads * rounds));
+}
+
+} // namespace
+
+TEST(SharedAtomics, EachOperationAtEachWidthReturnsTheOldValueAndWritesTheNew) {
+  check_atomic_width<uint8_t>();
+  check_atomic_width<uint16_t>();
+  check_atomic_width<uint32_t>();
+  check_atomic_width<uint64_t>();
+}
+
+TEST(SharedAtomics, ContendingThreadsLoseNoUpdateAtAnyWidth) {
+  check_atomic_contention<uint8_t>();
+  check_atomic_contention<uint16_t>();
+  check_atomic_contention<uint32_t>();
+  check_atomic_contention<uint64_t>();
+}
+
+TEST(SharedAtomics, StoresAndLoadsAreSequentiallyConsistent) {
+  // Store buffering: each thread stores to its own cell, then loads the
+  // other's. With one total order over the four accesses at least one load
+  // sees the other thread's store; release and acquire alone allow both to
+  // see zero, and x86 shows it within a few thousand rounds.
+  alignas(8) uint32_t x = 0;
+  alignas(8) uint32_t y = 0;
+  uint32_t r1 = 0;
+  uint32_t r2 = 0;
+  std::atomic<int> go{0};
+  std::atomic<int> done{0};
+  constexpr int rounds = 200000;
+  int both_zero = 0;
+  std::thread other([&] {
+    for (int i = 1; i <= rounds; i++) {
+      while (go.load() != i) {
+      }
+      grcore_shared_atomic_store_u32(&y, 1);
+      r2 = grcore_shared_atomic_load_u32(&x);
+      done.store(i);
+    }
+  });
+  for (int i = 1; i <= rounds; i++) {
+    grcore_shared_atomic_store_u32(&x, 0);
+    grcore_shared_atomic_store_u32(&y, 0);
+    go.store(i);
+    grcore_shared_atomic_store_u32(&x, 1);
+    r1 = grcore_shared_atomic_load_u32(&y);
+    while (done.load() != i) {
+    }
+    both_zero += r1 == 0 && r2 == 0;
+  }
+  other.join();
+  EXPECT_EQ(both_zero, 0);
+}
+
+TEST(SharedAtomics, TheFourWidthsAndNoOthersAreLockFree) {
+  for (size_t width = 0; width <= 17; width++) {
+    bool want = width == 1 || width == 2 || width == 4 || width == 8;
+    EXPECT_EQ(grcore_shared_is_lock_free(width), want) << width;
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
