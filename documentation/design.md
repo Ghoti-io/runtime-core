@@ -2522,6 +2522,80 @@ core's.
   operations that are not pure, and orders its finalization jobs by
   registration. Core has no clock to virtualize.
 
+## B, part 12: record and replay (RC-16, RC-36, RC-37)
+
+A deterministic context computes the same thing from the same inputs. What
+still differs between two runs is what reaches it from outside: the requests
+other threads post and the results of host calls. `b/recorder.h` logs both
+while a context records and supplies them from the log while one replays, so
+a failing run can be repeated exactly, without the host.
+
+**Positions.** A logged event is placed by the fuel used and the innermost
+frame's poll identity. A per-poll counter would be finer, but it would add a
+store to the poll's fast path, which is one load and one branch; fuel already
+separates two polls of a run as long as the engine charges for the work
+between them.
+
+**Requests are logged at slow polls.** A request is a bit that stays set
+until a handler clears it, and a poll looks at the word only when it is not
+zero. So a recording logs, at every slow poll, the postable part of what the
+poll saw (everything but fuel, memory and the overflow signal), with its
+position. Fuel and memory are derived from the budgets and are derived again
+in a replay. A replay must make the poll at a logged position slow, and all
+64 bits of the word are taken; it raises the overflow signal, which nothing
+reads but the poll, when fuel reaches the next logged position. The poll
+settles the signal first. It then delivers the logged requests at that
+position, or, finding nothing logged and nothing pending, returns as the fast
+path would, with nothing changed. Because a request stays until it is
+cleared, what a handler left is in the next record too, so a replay can
+demand that what is pending equals the record exactly.
+
+**Posts in a replay.** Posts are ignored, and a leader's time request is not
+mirrored into a replaying follower. A terminate still works, because a run
+must always be stoppable; the replay then reports that the host terminated it.
+
+**Divergence.** A poll that passes a logged position, finds requests the log
+does not have, or a host or engine read that does not match the next record
+is a divergence. The run unwinds with `GRCORE_ERR_CORRUPT`, every later poll
+does the same, and `grcore_replay_divergence` names the first one. A
+divergence raises the overflow signal, because a host read that diverged
+returns to an engine that may otherwise reach only fast polls.
+`grcore_replay_finish` reports records left over; core cannot know when a
+host is done with a context that may run again.
+
+**The stamp.** The first record holds core's version, a build identity, the
+engine's name and an identity blob the engine supplies. The build identity is
+a SHA-256 of core's sources, headers and Makefile, generated at build time
+into a header that is not installed: a log is private to one build, because a
+change anywhere in core can move a fuel count. A replay compares every field
+byte for byte and refuses a difference as `GRCORE_ERR_UNSUPPORTED`, naming
+the field.
+
+**The container.** `GRCLOG\0\1`, a kind, a format version and a producer,
+then records of a type, a record version and a length, all little-endian.
+A log is read as hostile bytes, whole, before a replay starts, under caps on
+its size, a record's size and the record count: `GRCORE_ERR_FORMAT` for
+bytes that are not this container, `GRCORE_ERR_CORRUPT` for bytes that break
+it, `GRCORE_ERR_LIMIT` past a cap, and `GRCORE_ERR_UNSUPPORTED` for a
+well-formed log this build cannot use (another kind, a newer version, another
+build). The structure is checked before the stamp, so broken bytes are
+corrupt whoever wrote them. A libFuzzer target reads logs and follows them;
+its seeds are replayed in `make test`.
+
+**The recorder** keeps its log on an allocator of its own, not on a
+context's meter, so recording changes nothing a guest can observe about
+memory. A record that would pass a cap, or that the allocator cannot hold,
+ends the recording: nothing partial is written, the call is told, and
+`grcore_recorder_ended` says so. A replay of what was written diverges where
+it stops.
+
+**Snapshots** are refused while a context records or replays, because a
+restore would move the position under the log. Replaying to a position is
+later work.
+
+**Rejected: logging every poll.** A log of every poll would need the fast path
+to count, and would be as long as the run; requests are rare.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

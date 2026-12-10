@@ -37,6 +37,7 @@
 #include <ghoti.io/runtime-core/b/context.h>
 #include <ghoti.io/runtime-core/b/options.h>
 #include <ghoti.io/runtime-core/b/poll.h>
+#include <ghoti.io/runtime-core/b/recorder.h>
 #include <ghoti.io/runtime-core/b/request.h>
 #include <ghoti.io/runtime-core/b/roots.h>
 #include <ghoti.io/runtime-core/b/run.h>
@@ -254,7 +255,52 @@ struct GRCORE_Context {
   uint32_t * persistent_young;    ///< Indices created or set since the last age.
   uint32_t persistent_young_count;
   uint32_t persistent_young_capacity;
+  /** Record and replay (RC-16, recorder.c). The mode is read by other
+   *  threads' posts, with `__atomic` builtins; everything else is the owner's.
+   *  A replay's log is the caller's: `replay_at` is the offset of the next
+   *  record, `replay_left` how many remain. When the next record is a
+   *  request, `replay_armed` is set and the fuel charge that reaches
+   *  `replay_wake_at` raises the overflow signal so the poll there is slow. */
+  int recorder_mode;
+  struct GRCORE_Recorder * recorder;
+  const unsigned char * replay_log;
+  size_t replay_size;
+  size_t replay_at;
+  uint64_t replay_left;
+  uint64_t replay_wake_at;
+  bool replay_armed;
+  const char * replay_divergence;
 };
+
+/** Whether the context is replaying a log; any thread (recorder.c). */
+bool grcore_context_replaying(const GRCORE_Context * context);
+
+/** At a slow poll of a replaying context, before anything changes: settles
+ *  the wake, delivers the logged requests at their position, or decides the
+ *  poll itself. Returns true when the poll is decided, with the verdict in
+ *  `*out_verdict` and its result in `*out_result` (recorder.c). */
+bool grcore_replay_poll(GRCORE_Context * context,
+    GRCORE_Verdict * out_verdict, GRCORE_Result * out_result);
+
+/** At a slow poll of a recording context, after the requests' snapshot:
+ *  logs the postable ones (recorder.c). */
+void grcore_record_poll(GRCORE_Context * context);
+
+/** Ends recording or replaying at the context's destruction (recorder.c). */
+void grcore_context_recorder_teardown(GRCORE_Context * context);
+
+/** Clears the overflow signal unless an overflow kind is really pending; the
+ *  replay's wake raises it with nothing behind it (request.c). */
+void grcore_context_settle_overflow_signal(GRCORE_Context * context);
+
+/** The pending overflow words, trailing zero words dropped: their count, and
+ *  up to `capacity` of them in `out` (request.c). */
+size_t grcore_context_overflow_live(
+    const GRCORE_Context * context, uint64_t * out, size_t capacity);
+
+/** Makes the overflow kinds set in `words` pending (request.c). */
+GRCORE_Result grcore_context_overflow_raise(
+    GRCORE_Context * context, const uint64_t * words, size_t count);
 
 /** Frees the persistent-handle table (persistent.c); at context destroy. */
 void grcore_persistent_free(GRCORE_Context * context);

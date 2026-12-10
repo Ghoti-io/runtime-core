@@ -259,6 +259,12 @@ GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
     pthread_mutex_unlock(&port->mutex);
     return GRCORE_ERR_INVALID;
   }
+  if (kind != GRCORE_REQUEST_TERMINATE && grcore_context_replaying(context)) {
+    /* A replay takes its requests from the log (recorder.c); a terminate is
+     * still honoured, because a run must always be stoppable. */
+    pthread_mutex_unlock(&port->mutex);
+    return GRCORE_OK;
+  }
   uint64_t bit;
   if (kind < GRCORE_REQUEST_WORD_KINDS) {
     bit = WORD_BIT(kind);
@@ -385,7 +391,13 @@ void grcore_context_mirror_to_followers(GRCORE_Context * context, uint64_t bits)
   GRCORE_Group * g = context->group;
   GCU_MUTEX_LOCK(g->follow_mutex);
   for (size_t i = 0; i < context->follower_count; i++) {
-    __atomic_fetch_or(&context->followers[i]->request_word, bits, __ATOMIC_RELEASE);
+    GRCORE_Context * f = context->followers[i];
+    uint64_t mirrored = grcore_context_replaying(f)
+        ? bits & WORD_BIT(GRCORE_REQUEST_TERMINATE)
+        : bits;
+    if (mirrored != 0) {
+      __atomic_fetch_or(&f->request_word, mirrored, __ATOMIC_RELEASE);
+    }
   }
   GCU_MUTEX_UNLOCK(g->follow_mutex);
 }
@@ -401,6 +413,9 @@ void grcore_context_follow_sync(GRCORE_Context * context) {
   if (context->leader != NULL) {
     uint64_t bits = __atomic_load_n(&context->leader->request_word, __ATOMIC_ACQUIRE) &
         FOLLOWED_BITS;
+    if (grcore_context_replaying(context)) {
+      bits &= WORD_BIT(GRCORE_REQUEST_TERMINATE);
+    }
     if (bits != 0) {
       __atomic_fetch_or(&context->request_word, bits, __ATOMIC_RELEASE);
     }
@@ -571,4 +586,66 @@ void grcore_context_repost_verdict_requests(GRCORE_Context * context) {
 
 bool grcore_context_pause_deferred(const GRCORE_Context * context) {
   return context != NULL && context->pause_deferred;
+}
+
+void grcore_context_settle_overflow_signal(GRCORE_Context * context) {
+  GRCORE_Port * p = context->port;
+  if (p == NULL) {
+    __atomic_fetch_and(&context->request_word, ~OVERFLOW_SIGNAL, __ATOMIC_ACQ_REL);
+    return;
+  }
+  pthread_mutex_lock(&p->mutex);
+  if (p->overflow_set == 0) {
+    __atomic_fetch_and(&context->request_word, ~OVERFLOW_SIGNAL, __ATOMIC_ACQ_REL);
+  }
+  pthread_mutex_unlock(&p->mutex);
+}
+
+size_t grcore_context_overflow_live(
+    const GRCORE_Context * context, uint64_t * out, size_t capacity) {
+  GRCORE_Port * p = context->port;
+  if (p == NULL) {
+    return 0;
+  }
+  pthread_mutex_lock(&p->mutex);
+  size_t n = p->overflow_words;
+  while (n > 0 && p->overflow[n - 1] == 0) {
+    n--;
+  }
+  if (out != NULL) {
+    for (size_t i = 0; i < n && i < capacity; i++) {
+      out[i] = p->overflow[i];
+    }
+  }
+  pthread_mutex_unlock(&p->mutex);
+  return n;
+}
+
+GRCORE_Result grcore_context_overflow_raise(
+    GRCORE_Context * context, const uint64_t * words, size_t count) {
+  bool any = false;
+  for (size_t i = 0; i < count; i++) {
+    any = any || words[i] != 0;
+  }
+  if (!any) {
+    return GRCORE_OK;
+  }
+  GRCORE_Port * p = NULL;
+  GRCORE_Result r = grcore_context_port_ensure(context, &p);
+  if (r != GRCORE_OK) {
+    return r;
+  }
+  pthread_mutex_lock(&p->mutex);
+  for (size_t i = 0; i < count && r == GRCORE_OK; i++) {
+    for (unsigned b = 0; b < 64 && r == GRCORE_OK; b++) {
+      if ((words[i] >> b) & 1) {
+        r = overflow_set_bit(p, (GRCORE_RequestKind)(GRCORE_REQUEST_WORD_KINDS + i * 64 + b));
+      }
+    }
+  }
+  if (r == GRCORE_OK) {
+    __atomic_fetch_or(&context->request_word, OVERFLOW_SIGNAL, __ATOMIC_RELEASE);
+  }
+  pthread_mutex_unlock(&p->mutex);
+  return r;
 }

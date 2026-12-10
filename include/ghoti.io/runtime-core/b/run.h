@@ -32,8 +32,9 @@
  * released and acquired by another thread.
  *
  * `run` and `resume` return ::GRCORE_OK with an outcome of finished or paused.
- * An unwind returns ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST, and the reason is
- * read from the context. A pause's keys and location are valid until the next
+ * An unwind returns ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST, or
+ * ::GRCORE_ERR_CORRUPT for a replay that diverged from its log (b/recorder.h),
+ * and the reason is read from the context. A pause's keys and location are valid until the next
  * `resume`.
  */
 
@@ -97,8 +98,9 @@ typedef enum {
  * @param state Passed to it, and kept for `resume`.
  * @param out_outcome Receives the outcome. Written only when the result is
  *   ::GRCORE_OK.
- * @return ::GRCORE_OK; ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST for an unwind
- *   (the context is parked outside `run`); ::GRCORE_ERR_INVALID for a wrong
+ * @return ::GRCORE_OK; ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST for an unwind,
+ *   or ::GRCORE_ERR_CORRUPT for a diverged replay (the context is parked
+ *   outside `run`); ::GRCORE_ERR_INVALID for a wrong
  *   state, a non-owner or a NULL argument (nothing changes); or
  *   ::GRCORE_ERR_INTERNAL when the entry misreported (the context is left
  *   parked outside `run`).
@@ -179,7 +181,8 @@ GRCORE_API GRCORE_Location grcore_context_pause_location(
  *
  * @param context The context.
  * @return ::GRCORE_ERR_LIMIT or ::GRCORE_ERR_GUEST after an unwind (an
- *   out-of-memory unwind is ::GRCORE_ERR_LIMIT);
+ *   out-of-memory unwind is ::GRCORE_ERR_LIMIT), or ::GRCORE_ERR_CORRUPT
+ *   after a replay diverged;
  *   ::GRCORE_OK if the last `run` did not unwind.
  */
 GRCORE_API GRCORE_Result grcore_context_unwind_result(

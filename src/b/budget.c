@@ -38,6 +38,7 @@
 
 #define FUEL_BIT (UINT64_C(1) << GRCORE_REQUEST_FUEL)
 #define MEMORY_BIT (UINT64_C(1) << GRCORE_REQUEST_MEMORY)
+#define OVERFLOW_SIGNAL (UINT64_C(1) << 63)
 
 static bool memory_over(const GRCORE_Context * c) {
   uint64_t limit = grcore_counting_limit(&c->counting);
@@ -71,6 +72,11 @@ bool grcore_context_charge_fuel(GRCORE_Context * context, uint64_t amount) {
   if (context->fuel_scope_count > 0) {
     GRCORE_FuelScope * s = &context->fuel_scopes[context->fuel_scope_count - 1];
     s->used = amount > UINT64_MAX - s->used ? UINT64_MAX : s->used + amount;
+  }
+  if (context->replay_armed && used >= context->replay_wake_at) {
+    /* A logged request is due here: the next poll must be slow to take it
+     * (recorder.c). The signal is settled at that poll. */
+    __atomic_fetch_or(&context->request_word, OVERFLOW_SIGNAL, __ATOMIC_RELEASE);
   }
   if (grcore_fuel_ceiling_exhausted(context) ||
       grcore_fuel_scope_exhausted(context)) {

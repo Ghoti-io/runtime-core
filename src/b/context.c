@@ -204,6 +204,8 @@ GRCORE_Result grcore_context_destroy(GRCORE_Context * context) {
   /* After the destructors, which may still post to or read the port. A post
    * that races this finds the context gone and is refused. */
   grcore_context_port_detach(context);
+  /* After the port, so no post reads the mode while it changes. */
+  grcore_context_recorder_teardown(context);
   /* After the port: a post that got in first still found its followers. */
   grcore_context_follow_detach(context);
   GRCORE_Group * group = context->group;

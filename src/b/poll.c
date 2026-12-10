@@ -291,6 +291,14 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
     *result = c->unwind_result;
     return GRCORE_VERDICT_UNWIND;
   }
+  if (c->recorder_mode == GRCORE_RECORDER_REPLAY) {
+    /* Before anything changes: a poll the log has nothing for, with nothing
+     * else pending, is the fast path's (recorder.c). */
+    GRCORE_Verdict decided;
+    if (grcore_replay_poll(c, &decided, result)) {
+      return decided;
+    }
+  }
   grcore_context_transition(c, GRCORE_CONFIG_AT_POLL);
   /* A guest poll takes whatever pause a runtime poll deferred: it decides
    * afresh from what is pending, which the runtime poll left pending. */
@@ -301,6 +309,9 @@ static GRCORE_Verdict poll_slow(GRCORE_Context * c, GRCORE_Location location,
   /* What every handler of this poll is told is pending, whatever an earlier
    * handler clears: the outcome must not depend on handler order. */
   grcore_context_snapshot_requests(c);
+  if (c->recorder_mode == GRCORE_RECORDER_RECORD) {
+    grcore_record_poll(c);
+  }
   c->fuel_vote_scoped = false;
   /* A pause cannot return to the host from inside a nested activation
    * (AD-5), so there it is an unwind; a runtime poll defers a pause, and the
