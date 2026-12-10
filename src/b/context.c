@@ -158,6 +158,7 @@ GRCORE_Result grcore_context_create(GRCORE_Group * group,
   c->regions = NULL;
   c->nregions = 0;
   c->regions_cap = 0;
+  c->external_bytes = 0;
   c->depth_limit[GRCORE_DEPTH_NATIVE] =
       grcore_options_get_native_depth(c->options);
   c->unwind_result = GRCORE_OK;

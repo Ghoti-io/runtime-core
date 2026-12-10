@@ -2303,6 +2303,37 @@ initializer of the struct a partial one, which
 builds a provider. Mapping the maximum through `map` costs a host's provider
 address space, not charged memory.
 
+## B, part 8: external charges and charges that move (RC-22, RC-32)
+
+Memory a host library holds for a context outside the context's allocator
+(a linear memory, a buffer it maps itself) still counts against that
+context's budget. `grcore_context_charge_external` puts the bytes on the
+context's meter with the same test, in the same atomic step, as an
+allocation. Within the budget the charge is made. Past the budget it is
+served from the reserve and posts the memory request. Past the reserve it is
+refused with `ERR_LIMIT`, nothing is charged, and the refusal is counted.
+`grcore_context_release_external` takes bytes off, never more than are
+charged. A destroyed context drops its external bytes with its meter.
+
+**A charge that moves.** A buffer transferred from one context to another
+keeps its bytes and changes its payer. `grcore_charge_detach` charges the
+group's meter and takes the same bytes off the sender, group first, so no
+reading sees the bytes charged to no one. It returns a
+`GRCORE_InFlightCharge`, a value the caller holds, so the detach allocates
+nothing. `grcore_charge_adopt` charges the receiver as an external charge is
+charged and takes the bytes off the group. A refused adoption leaves the
+charge in flight and unchanged, for the caller to retry elsewhere or drop.
+`grcore_charge_drop` takes the bytes off the group when the buffer is freed
+in flight, on any thread. Adopt and drop zero the value, so neither runs
+twice on it.
+
+**The in-flight hold ignores the group's limit.** The bytes were already
+charged; a detach only changes their payer, so refusing it would leave a
+transferred buffer with no owner. The group's meter takes the bytes
+unconditionally (`grcore_counting_force`): no refusal is counted and no
+request is posted. `grcore_group_memory_in_flight` reports the total, and a
+group is not destroyed while it is non-zero.
+
 ## Word sizes and byte orders
 
 The library builds and its tests pass on a 32-bit little-endian target (i686), a 64-bit

@@ -89,8 +89,8 @@ GRCORE_API GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
  * @return ::GRCORE_OK, or ::GRCORE_ERR_INVALID for NULL or a group that still
  *   has contexts, live ports (a port outlives its context for as long as
  *   anyone holds a reference to it), bytes charged with
- *   grcore_group_charge() and not released, or a live shared region; the
- *   group is then unchanged.
+ *   grcore_group_charge() and not released, a live shared region, or bytes
+ *   in flight between contexts (b/charge.h); the group is then unchanged.
  */
 GRCORE_API GRCORE_Result grcore_group_destroy(GRCORE_Group * group);
 

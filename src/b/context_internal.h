@@ -228,6 +228,9 @@ struct GRCORE_Context {
   struct GRCORE_Region ** regions;
   size_t nregions;
   size_t regions_cap;
+  /** Bytes charged with grcore_context_charge_external and not released or
+   *  detached (RC-22, charge.c); on the meter too. Owner thread only. */
+  uint64_t external_bytes;
   uint64_t persistent_generation; ///< The last generation issued.
   uint32_t * persistent_young;    ///< Indices created or set since the last age.
   uint32_t persistent_young_count;

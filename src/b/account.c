@@ -281,6 +281,11 @@ bool grcore_counting_charge(GRCORE_Counting * counting, uint64_t bytes) {
   return true;
 }
 
+void grcore_counting_force(GRCORE_Counting * counting, uint64_t bytes) {
+  uint64_t now = __atomic_add_fetch(&counting->meter->in_use, bytes, __ATOMIC_RELAXED);
+  note_peak(counting->meter, now);
+}
+
 void grcore_counting_uncharge(GRCORE_Counting * counting, uint64_t bytes) {
   meter_sub(counting->meter, bytes, 0);
 }

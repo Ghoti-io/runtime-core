@@ -28,6 +28,7 @@
 
 #include "group_internal.h"
 
+#include <ghoti.io/runtime-core/b/charge.h>
 #include <ghoti.io/runtime-core/b/region.h>
 
 GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
@@ -60,6 +61,7 @@ GRCORE_Result grcore_group_create(const GRCORE_Allocator * allocator,
   g->regions_cap = 0;
   g->region_next_id = 0;
   g->region_bytes = 0;
+  g->in_flight = 0;
   if (!grcore_entropy(&g->master_seed, sizeof g->master_seed)) {
     allocator->free_fn(allocator->ctx, g);
     return GRCORE_ERR_IO;
@@ -83,6 +85,7 @@ GRCORE_Result grcore_group_destroy(GRCORE_Group * group) {
   if (group == NULL || grcore_group_context_count(group) != 0 ||
       grcore_group_port_count(group) != 0 ||
       grcore_group_memory_charged(group) != 0 ||
+      grcore_group_memory_in_flight(group) != 0 ||
       grcore_group_region_count(group) != 0) {
     return GRCORE_ERR_INVALID;
   }

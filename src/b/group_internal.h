@@ -62,6 +62,9 @@ struct GRCORE_Group {
   uint64_t region_next_id;
   /** Bytes the regions are charged for; touched only through `__atomic`. */
   GRCORE_ALIGN8 uint64_t region_bytes;
+  /** Bytes in flight between contexts (RC-32, charge.c), on the meter without
+   *  its limit; touched only through `__atomic`. */
+  GRCORE_ALIGN8 uint64_t in_flight;
 };
 
 /** Address space of `size` bytes (a multiple of the default page size) from

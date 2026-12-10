@@ -124,6 +124,13 @@ uint64_t grcore_counting_refusals(const GRCORE_Counting * counting);
  *   pass them.
  */
 bool grcore_counting_charge(GRCORE_Counting * counting, uint64_t bytes);
+/**
+ * @brief Charges bytes to the pair's meter whatever its budget: for bytes
+ *   that are already charged elsewhere and are only changing payer (RC-32).
+ *   Nothing is refused or counted as a refusal, and no memory request is
+ *   posted.
+ */
+void grcore_counting_force(GRCORE_Counting * counting, uint64_t bytes);
 /** @brief Takes bytes charged with grcore_counting_charge() off the meter. */
 void grcore_counting_uncharge(GRCORE_Counting * counting, uint64_t bytes);
 
