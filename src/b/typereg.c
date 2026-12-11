@@ -293,7 +293,7 @@ static bool conflicts(const GRCORE_Context * context, const GRCORE_TypeRegistry 
 }
 
 /* Binds an affine registry to the context, or finds it bound to it. */
-static bool bind(GRCORE_TypeRegistry * r, GRCORE_Context * context) {
+static bool bind_to_context(GRCORE_TypeRegistry * r, GRCORE_Context * context) {
   if (!r->affine) {
     return true;
   }
@@ -303,7 +303,7 @@ static bool bind(GRCORE_TypeRegistry * r, GRCORE_Context * context) {
       expected == context;
 }
 
-static void unbind(GRCORE_TypeRegistry * r, GRCORE_Context * context) {
+static void unbind_from_context(GRCORE_TypeRegistry * r, GRCORE_Context * context) {
   GRCORE_Context * expected = context;
   (void)__atomic_compare_exchange_n(&r->bound, &expected, NULL, 0,
       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -342,7 +342,7 @@ GRCORE_Result grcore_context_registry_attach(
   }
   /* Bound last, once nothing else can refuse, so a refused attach never
    * leaves the registry bound. */
-  if (!bind(registry, context)) {
+  if (!bind_to_context(registry, context)) {
     return GRCORE_ERR_INVALID;
   }
   (void)grcore_type_registry_retain(registry);
@@ -365,7 +365,7 @@ GRCORE_Result grcore_context_registry_detach(
   size_t at = (size_t)(entry - context->typereg);
   memmove(entry, entry + 1, (context->ntypereg - at - 1u) * sizeof *entry);
   context->ntypereg--;
-  unbind(registry, context);
+  unbind_from_context(registry, context);
   grcore_type_registry_release(registry);
   return GRCORE_OK;
 }
@@ -412,7 +412,7 @@ const GRCORE_RegisteredType * grcore_context_registry_find(
 
 void grcore_context_registries_free(GRCORE_Context * context) {
   for (size_t i = context->ntypereg; i-- > 0;) {
-    unbind(context->typereg[i].registry, context);
+    unbind_from_context(context->typereg[i].registry, context);
     grcore_type_registry_release(context->typereg[i].registry);
   }
   context->ntypereg = 0;
