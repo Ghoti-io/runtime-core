@@ -53,11 +53,6 @@ _Static_assert(sizeof(GRCORE_FrameHeader) == GRCORE_FRAME_HEADER,
 /* The tag a frame at `offset` carries. It is not a defence against a hostile
  * caller; it makes a reference that was never a frame (an offset into the
  * middle of a slot, a number someone typed) fail with high probability. */
-static uint32_t tag_for(uint64_t offset) {
-  return (uint32_t)((offset * UINT64_C(0x9E3779B97F4A7C15)) >> 32) ^
-      UINT32_C(0xA5C3E1F7);
-}
-
 static bool owner_of(const GRCORE_Stack * stack) {
   /* The check every guarded stack call makes first, so it is the inline load
    * and compare rather than a call of grcore_context_is_owner (the same
@@ -99,28 +94,6 @@ GRCORE_Result grcore_guest_array_reserve(GRCORE_Context * context, void * array,
   return grcore_guest_array_reserve_from(context,
       grcore_context_allocator(context), array, capacity, count, element_size,
       out_array);
-}
-
-bool grcore_stack_read_frame(const GRCORE_Stack * stack, GRCORE_FrameRef frame,
-    GRCORE_FrameHeader * out) {
-  if (stack == NULL || stack->buffer == NULL) {
-    return false;
-  }
-  size_t offset = frame.offset;
-  if (offset < GRCORE_STACK_BASE || offset % 8 != 0 ||
-      offset > stack->used || stack->used - offset < GRCORE_FRAME_HEADER) {
-    return false;
-  }
-  GRCORE_FrameHeader h;
-  memcpy(&h, stack->buffer + offset, sizeof h);
-  if (h.tag != tag_for(offset) || h.slot_count > GRCORE_FRAME_MAX_SLOTS ||
-      h.size != GRCORE_FRAME_HEADER + 8u * h.slot_count ||
-      stack->used - offset < h.size || h.engine == 0 ||
-      h.engine > stack->engine_count) {
-    return false;
-  }
-  *out = h;
-  return true;
 }
 
 /* Makes the buffer at least `need` bytes, and moves it when `force_move`.
@@ -187,7 +160,7 @@ GRCORE_Result grcore_stack_push(GRCORE_Stack * stack, GRCORE_EngineId engine,
   }
   size_t offset = stack->used;
   GRCORE_FrameHeader h = {(uint64_t)stack->top, 0, 0, (uint32_t)size,
-      (uint32_t)engine, (uint32_t)slot_count, 0, tag_for(offset), 0, 0, 0, 0, 0, 0, 0};
+      (uint32_t)engine, (uint32_t)slot_count, 0, grcore_frame_tag(offset), 0, 0, 0, 0, 0, 0, 0};
   memcpy(stack->buffer + offset, &h, sizeof h);
   memset(stack->buffer + offset + sizeof h, 0, 8u * slot_count);
   stack->used = offset + size;
@@ -740,7 +713,7 @@ static GRCORE_Result guest_parse(const GRCORE_Stack * stack,
       return GRCORE_ERR_CORRUPT;
     }
     read_header(b.bytes + (offset - GRCORE_STACK_BASE), &h);
-    if (h.tag != tag_for(offset) || h.prev != previous ||
+    if (h.tag != grcore_frame_tag(offset) || h.prev != previous ||
         h.slot_count > GRCORE_FRAME_MAX_SLOTS ||
         h.size != GRCORE_FRAME_HEADER + 8u * h.slot_count ||
         b.used - offset < h.size || h.engine == 0 || h.engine > engines ||

@@ -211,16 +211,11 @@ GRCORE_Result grcore_continuation_deliver(GRCORE_Stack * stack,
   return GRCORE_OK;
 }
 
-GRCORE_Result grcore_continuation_resume(GRCORE_Stack * stack,
-    GRCORE_FrameRef record, GRCORE_FrameRef * out_below) {
-  GRCORE_FrameHeader h;
-  if (!owned(stack) || record.offset != stack->top ||
-      !read_record(stack, record, &h) ||
-      slot(stack, record.offset, REC_STATUS) == GRCORE_CALLEE_RUNNING) {
-    return GRCORE_ERR_INVALID;
-  }
+/* Pops the record on top, whose header is `h`, and continues the frame below. */
+static GRCORE_Result resume_top(GRCORE_Stack * stack, GRCORE_FrameRef record,
+    const GRCORE_FrameHeader * h, GRCORE_FrameRef * out_below) {
   uint32_t step = (uint32_t)slot(stack, record.offset, REC_STEP);
-  uint32_t phase = h.continuation;
+  uint32_t phase = h->continuation;
   bool finish =
       slot(stack, record.offset, REC_CALLBACK) == GRCORE_CONTINUATION_STEP_FINISH;
   if (grcore_stack_pop(stack) != GRCORE_OK) {
@@ -248,4 +243,58 @@ GRCORE_Result grcore_continuation_resume(GRCORE_Stack * stack,
     *out_below = below;
   }
   return GRCORE_OK;
+}
+
+GRCORE_Result grcore_continuation_resume(GRCORE_Stack * stack,
+    GRCORE_FrameRef record, GRCORE_FrameRef * out_below) {
+  GRCORE_FrameHeader h;
+  if (!owned(stack) || record.offset != stack->top ||
+      !read_record(stack, record, &h) ||
+      slot(stack, record.offset, REC_STATUS) == GRCORE_CALLEE_RUNNING) {
+    return GRCORE_ERR_INVALID;
+  }
+  return resume_top(stack, record, &h, out_below);
+}
+
+GRCORE_Result grcore_continuation_finish(GRCORE_Stack * stack,
+    GRCORE_CalleeStatus status, uint64_t word, GRCORE_Continuation * out,
+    uint64_t * values, size_t value_capacity, GRCORE_FrameRef * out_below) {
+  GRCORE_FrameHeader h;
+  GRCORE_FrameRef record = {stack == NULL ? 0 : stack->top};
+  if (out == NULL || (values == NULL && value_capacity != 0) || !owned(stack) ||
+      !read_record(stack, record, &h) ||
+      (status != GRCORE_CALLEE_RETURNED && status != GRCORE_CALLEE_RAISED) ||
+      slot(stack, record.offset, REC_STATUS) != GRCORE_CALLEE_RUNNING) {
+    return GRCORE_ERR_INVALID;
+  }
+  out->engine = h.engine;
+  out->callback = slot(stack, record.offset, REC_CALLBACK);
+  out->continuation = slot(stack, record.offset, REC_CONTINUATION);
+  out->step = (uint32_t)slot(stack, record.offset, REC_STEP);
+  out->status = status;
+  out->delivered = word;
+  out->value_count = (size_t)slot(stack, record.offset, REC_COUNT);
+  /* No more than the frame holds, whatever a restored count says. */
+  size_t copied = h.slot_count - GRCORE_CONTINUATION_FIXED_SLOTS;
+  if (copied > out->value_count) {
+    copied = out->value_count;
+  }
+  if (copied > value_capacity) {
+    copied = value_capacity;
+  }
+  if (copied != 0) {
+    memcpy(values, slots_at(stack, record.offset) + GRCORE_CONTINUATION_FIXED_SLOTS,
+        8u * copied);
+  }
+  return resume_top(stack, record, &h, out_below);
+}
+
+GRCORE_FrameRef grcore_stack_guest_frame(const GRCORE_Stack * stack) {
+  GRCORE_FrameRef frame = {stack == NULL ? 0 : stack->top};
+  GRCORE_FrameHeader h;
+  while (frame.offset != 0 && grcore_stack_read_frame(stack, frame, &h) &&
+      h.kind == GRCORE_FRAME_BOUNDARY) {
+    frame.offset = (size_t)h.prev;
+  }
+  return frame;
 }

@@ -724,6 +724,10 @@ it continues. The stack snapshot's blob is `RGSTK004`, and a restore checks a
 record's version, status and count, and that its header's position is the
 one its slots name.
 
+An engine whose return path takes a record uses `grcore_continuation_finish`,
+which delivers, reads the record with its values, and resumes in one checked
+call; `grcore_stack_guest_frame` answers the innermost frame that is no record.
+
 **A rebuilt frame finishes its step from a record (RC-43).** When compiled
 code leaves for the interpreter in the middle of an operation (a forced exit
 after a getter it called returned), the half of the step already run must not

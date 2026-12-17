@@ -690,6 +690,8 @@
 #define grcore_continuation_value GHOTIIO_RUNTIME_CORE(grcore_continuation_value)
 #define grcore_continuation_deliver GHOTIIO_RUNTIME_CORE(grcore_continuation_deliver)
 #define grcore_continuation_resume GHOTIIO_RUNTIME_CORE(grcore_continuation_resume)
+#define grcore_continuation_finish GHOTIIO_RUNTIME_CORE(grcore_continuation_finish)
+#define grcore_stack_guest_frame GHOTIIO_RUNTIME_CORE(grcore_stack_guest_frame)
 #define grcore_frame_slot_is_value GHOTIIO_RUNTIME_CORE(grcore_frame_slot_is_value)
 #define GRCORE_FrameKind GHOTIIO_RUNTIME_CORE(GRCORE_FrameKind)
 #define GRCORE_CalleeStatus GHOTIIO_RUNTIME_CORE(GRCORE_CalleeStatus)

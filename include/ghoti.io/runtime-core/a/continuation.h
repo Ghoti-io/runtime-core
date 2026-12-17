@@ -281,6 +281,40 @@ GRCORE_API GRCORE_Result grcore_continuation_deliver(GRCORE_Stack * stack,
 GRCORE_API GRCORE_Result grcore_continuation_resume(GRCORE_Stack * stack,
     GRCORE_FrameRef record, GRCORE_FrameRef * out_below);
 
+/**
+ * @brief Delivers the callee's value to the record on top, reads the record
+ *   and pops it, in one call: ::grcore_continuation_deliver,
+ *   ::grcore_continuation_read, ::grcore_continuation_value and
+ *   ::grcore_continuation_resume, for an engine on its return path.
+ *
+ * The record must be the top frame and its callee still running. The words
+ * copied out are no longer roots once it returns: the engine roots them.
+ *
+ * @param stack The stack. The caller must own its context.
+ * @param status ::GRCORE_CALLEE_RETURNED or ::GRCORE_CALLEE_RAISED.
+ * @param word The result, or the exception, as a value word.
+ * @param out Receives the record's fields, with `status` and `delivered` as
+ *   delivered.
+ * @param values Receives the first `value_capacity` saved values (all of them
+ *   when `out->value_count` is no larger). May be NULL with a capacity of 0.
+ * @param value_capacity How many words `values` holds.
+ * @param out_below Receives the frame below. May be NULL.
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID otherwise (nothing changes).
+ */
+GRCORE_API GRCORE_Result grcore_continuation_finish(GRCORE_Stack * stack,
+    GRCORE_CalleeStatus status, uint64_t word, GRCORE_Continuation * out,
+    uint64_t * values, size_t value_capacity, GRCORE_FrameRef * out_below);
+
+/**
+ * @brief The innermost frame that is no continuation record: the frame of the
+ *   function running, or waiting for a callback's call.
+ *
+ * @param stack The stack.
+ * @return The frame; the null reference when there is none.
+ */
+GRCORE_API GRCORE_FrameRef grcore_stack_guest_frame(
+    const GRCORE_Stack * stack);
+
 #ifdef __cplusplus
 }
 #endif

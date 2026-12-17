@@ -281,6 +281,52 @@ TEST(Continuation, ADeliveryIsMadeOnceAtTheTopAndResumeRestartsTheStep) {
   EXPECT_EQ(position_of(p.w.stack, p.frame).continuation, 0u);
 }
 
+TEST(Continuation, FinishDeliversReadsAndResumesInOneCall) {
+  Pending p;
+  GRCORE_Continuation c = {};
+  uint64_t values[2] = {0, 0};
+  GRCORE_FrameRef below = {0};
+  EXPECT_EQ(grcore_stack_guest_frame(p.w.stack).offset, p.frame.offset);
+  EXPECT_EQ(grcore_continuation_finish(p.w.stack, GRCORE_CALLEE_RUNNING, 1, &c, values, 2, &below),
+      GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_continuation_finish(p.w.stack, GRCORE_CALLEE_RETURNED, 1, nullptr, values, 2, &below),
+      GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_continuation_finish(p.w.stack, GRCORE_CALLEE_RETURNED, 1, &c, nullptr, 2, &below),
+      GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_stack_frame_count(p.w.stack), 2u) << "a refusal changes nothing";
+  // A capacity below the count takes the first words and no more.
+  ASSERT_EQ(grcore_continuation_finish(p.w.stack, GRCORE_CALLEE_RAISED, 0x77, &c, values, 1, &below),
+      GRCORE_OK);
+  EXPECT_EQ(c.engine, p.w.alpha);
+  EXPECT_EQ(c.callback, kCallback);
+  EXPECT_EQ(c.continuation, 5u);
+  EXPECT_EQ(c.step, 2u);
+  EXPECT_EQ(c.status, GRCORE_CALLEE_RAISED);
+  EXPECT_EQ(c.delivered, 0x77u);
+  EXPECT_EQ(c.value_count, 2u);
+  EXPECT_EQ(values[0], kSavedA);
+  EXPECT_EQ(values[1], 0u);
+  EXPECT_EQ(below.offset, p.frame.offset);
+  EXPECT_EQ(grcore_stack_frame_count(p.w.stack), 1u);
+  GRCORE_CallbackPosition pos = position_of(p.w.stack, p.frame);
+  EXPECT_EQ(pos.step, 2u);
+  EXPECT_EQ(pos.continuation, 6u);
+  // A frame that is no record is refused.
+  EXPECT_EQ(grcore_continuation_finish(p.w.stack, GRCORE_CALLEE_RETURNED, 1, &c, values, 2, nullptr),
+      GRCORE_ERR_INVALID);
+}
+
+TEST(Continuation, TheGuestFrameIsTheOneUnderTheRecords) {
+  Pending p;
+  GRCORE_FrameRef inner;
+  ASSERT_EQ(grcore_continuation_push(p.w.stack, p.w.alpha, 9, 1, 4, nullptr, 0, &inner),
+      GRCORE_OK);
+  EXPECT_EQ(grcore_stack_guest_frame(p.w.stack).offset, p.frame.offset);
+  GRCORE_FrameRef callee = push_ok(p.w.stack, p.w.alpha, 1);
+  EXPECT_EQ(grcore_stack_guest_frame(p.w.stack).offset, callee.offset);
+  EXPECT_EQ(grcore_stack_guest_frame(nullptr).offset, 0u);
+}
+
 TEST(Continuation, RecordsOfAChainStackAndEachResumesItsOwnStep) {
   Pending p;
   // The callee is a native with no guest frame: it is called with the record

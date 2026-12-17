@@ -29,6 +29,7 @@
 #ifndef GHOTI_IO_GRCORE_SRC_A_GUEST_INTERNAL_H
 #define GHOTI_IO_GRCORE_SRC_A_GUEST_INTERNAL_H
 
+#include <string.h>
 #include <ghoti.io/runtime-core/a/continuation.h>
 #include <ghoti.io/runtime-core/a/call_request.h>
 #include <ghoti.io/runtime-core/macros.h>
@@ -385,13 +386,39 @@ void grcore_activation_flush_deferred(GRCORE_Stack * stack);
  *   none. */
 bool grcore_budget_scope_drop_top(GRCORE_Stack * stack);
 
+/** @brief What a frame's header holds to say it is at `offset`. */
+static inline uint32_t grcore_frame_tag(uint64_t offset) {
+  return (uint32_t)((offset * UINT64_C(0x9E3779B97F4A7C15)) >> 32) ^
+      UINT32_C(0xA5C3E1F7);
+}
+
 /**
  * @brief Reads and validates the header of `frame`.
  *
  * @return True if `frame` names a live frame, with the header in `out`.
  */
-bool grcore_stack_read_frame(const GRCORE_Stack * stack, GRCORE_FrameRef frame,
-    GRCORE_FrameHeader * out);
+static inline bool grcore_stack_read_frame(const GRCORE_Stack * stack,
+    GRCORE_FrameRef frame, GRCORE_FrameHeader * out) {
+  if (stack == NULL || stack->buffer == NULL) {
+    return false;
+  }
+  size_t offset = frame.offset;
+  if (offset < GRCORE_STACK_BASE || offset % 8 != 0 ||
+      offset > stack->used || stack->used - offset < GRCORE_FRAME_HEADER) {
+    return false;
+  }
+  GRCORE_FrameHeader h;
+  memcpy(&h, stack->buffer + offset, sizeof h);
+  if (h.tag != grcore_frame_tag(offset) ||
+      h.slot_count > GRCORE_FRAME_MAX_SLOTS ||
+      h.size != GRCORE_FRAME_HEADER + 8u * h.slot_count ||
+      stack->used - offset < h.size || h.engine == 0 ||
+      h.engine > stack->engine_count) {
+    return false;
+  }
+  *out = h;
+  return true;
+}
 
 #ifdef __cplusplus
 }
