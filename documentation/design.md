@@ -2437,9 +2437,11 @@ addresses; a guest that writes the same bytes from another thread during the
 copy sees each element come out whole, in an order it cannot rely on, which
 is all either specification allows it to see.
 
-The accesses are cutil's fixed-width atomics, and cutil does not build on a
-target where 1, 2, 4 and 8-byte atomics are not always lock-free, so neither
-does a shared region. Bounds and alignment are the caller's to check: the
+The accesses are cutil's fixed-width atomics. Cutil does not build unless the
+1, 2 and 4-byte ones are always lock-free. Where the 8-byte ones are not
+(32-bit PowerPC), cutil serves them under a lock: they are atomic against each
+other, but not against a narrower access to the same bytes, which there can see
+or leave half of an 8-byte element. Bounds and alignment are the caller's to check: the
 caller has the length it read with acquire ordering and knows the alignment
 its language demands, and this is the interpreter's hot path, which a JIT will
 replace with the same instructions in line.

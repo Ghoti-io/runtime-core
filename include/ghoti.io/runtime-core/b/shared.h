@@ -39,9 +39,11 @@
  * - **Atomics** (`Atomics.add` and the rest, Wasm's atomic instructions) are
  *   sequentially consistent and also never tear.
  *
- * The operations are cutil's fixed-width atomics, which do not build unless
- * 1, 2, 4 and 8-byte atomics are lock-free on the target, so neither does
- * this. An address must be aligned to its element's width; the caller has
+ * The operations are cutil's fixed-width atomics, which need the 1, 2 and
+ * 4-byte ones to be lock-free on the target. Where the 8-byte ones are not
+ * (32-bit PowerPC), cutil serves them under a lock: they are atomic against
+ * each other and not against a narrower access to the same bytes. An address
+ * must be aligned to its element's width; the caller has
  * already checked it against the region's length (::grcore_region_length,
  * read with acquire ordering) and against the alignment its language
  * requires. Neither is checked here: this is the interpreter's hot path, and
