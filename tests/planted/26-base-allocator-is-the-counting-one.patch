@@ -1,0 +1,19 @@
+# 26 base allocator is the counting one
+# defect: the group's base allocator answers the counting allocator, so a block is on the group's meter
+# caught by: the meters read before and after an allocation through it
+# test: testGroup
+# filter: Group.ItsBaseAllocatorMovesNoMeterAndMeetsNoLimit
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/group.c
++++ b/src/b/group.c
+@@ -220,7 +220,7 @@
+ 
+ const GRCORE_Allocator * grcore_group_base_allocator(
+     const GRCORE_Group * group) {
+-  return group == NULL ? NULL : group->allocator;
++  return group == NULL ? NULL : &group->counting.allocator;
+ }
+ 
+ const GRCORE_PageProvider * grcore_group_page_provider(

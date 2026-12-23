@@ -218,6 +218,11 @@ const GRCORE_Allocator * grcore_group_allocator(const GRCORE_Group * group) {
   return group == NULL ? NULL : &group->counting.allocator;
 }
 
+const GRCORE_Allocator * grcore_group_base_allocator(
+    const GRCORE_Group * group) {
+  return group == NULL ? NULL : group->allocator;
+}
+
 const GRCORE_PageProvider * grcore_group_page_provider(
     const GRCORE_Group * group) {
   return group == NULL ? NULL : &group->counting.pages;

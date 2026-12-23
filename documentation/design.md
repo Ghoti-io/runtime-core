@@ -200,7 +200,11 @@ allocator are metered exactly. The allocator prefixes each block with a header
 the size of `max_align_t` that records its size; a page mapping counts as one
 block. A base allocation that fails changes no counter. The context's own
 struct and its registration table come from the base allocator uncharged: they
-are the runtime's, not the guest's. Context-independent code is charged to
+are the runtime's, not the guest's. `grcore_group_base_allocator` hands that
+base allocator to a caller that carries its own charge
+(`grcore_context_charge_external`, part 8): a block that outlives its context
+cannot be freed through the context's allocator, and one taken from the
+group's would be counted on both meters. Context-independent code is charged to
 the group (AD-13); how a context's usage rolls up into its group's is the
 nested-budget story's decision.
 

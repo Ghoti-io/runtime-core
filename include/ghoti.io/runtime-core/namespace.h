@@ -511,6 +511,7 @@
 #define grcore_frame_memory GHOTIIO_RUNTIME_CORE(grcore_frame_memory)
 #define grcore_frame_memory_read GHOTIIO_RUNTIME_CORE(grcore_frame_memory_read)
 #define grcore_group_allocator GHOTIIO_RUNTIME_CORE(grcore_group_allocator)
+#define grcore_group_base_allocator GHOTIIO_RUNTIME_CORE(grcore_group_base_allocator)
 #define grcore_group_charge GHOTIIO_RUNTIME_CORE(grcore_group_charge)
 #define grcore_group_context_count GHOTIIO_RUNTIME_CORE(grcore_group_context_count)
 #define grcore_group_create GHOTIIO_RUNTIME_CORE(grcore_group_create)

@@ -203,6 +203,29 @@ GRCORE_API const GRCORE_Allocator * grcore_group_allocator(
     const GRCORE_Group * group);
 
 /**
+ * @brief The group's base allocator: the one ::grcore_group_create was given,
+ *   uncounted.
+ *
+ * An allocation through it moves no meter, meets no limit and counts no
+ * refusal. It is for memory whose charge the caller carries itself
+ * (`b/charge.h`): a block that must outlive the context that pays for it
+ * cannot come from the context's allocator, and one from
+ * ::grcore_group_allocator would be on the group's meter as well.
+ *
+ * It is the host's object, not the group's: it is the same for the group's
+ * whole life and stays valid after the group is destroyed, so a block may be
+ * freed through it then. This call takes no lock, and it and the allocator may
+ * be used from any thread.
+ *
+ * @param group The group.
+ * @return The allocator given to ::grcore_group_create, or
+ *   ::grcore_allocator_default when that was NULL; NULL for a NULL group and
+ *   never otherwise.
+ */
+GRCORE_API const GRCORE_Allocator * grcore_group_base_allocator(
+    const GRCORE_Group * group);
+
+/**
  * @brief The group's counting page provider, charged to the group.
  *
  * @param group The group.
