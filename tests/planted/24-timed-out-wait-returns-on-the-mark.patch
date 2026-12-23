@@ -1,0 +1,19 @@
+# 24 timed out wait returns on the mark
+# defect: a wait that sees a notify's mark returns without the region's mutex, under the notify
+# caught by: the forced interleaving that holds the notify between its mark and its signal
+# test: testWait
+# filter: Wait.AWaiterThatTimesOutAfterItsMarkWaitsForTheNotifyToFinish
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/wait.c
++++ b/src/b/wait.c
+@@ -146,7 +146,7 @@
+   grcore_port_wait_node(c->port, c, n, timeout_ns);
+   grcore_context_unpark(c);
+   if (__atomic_load_n(&n->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_NOTIFIED) {
+-    finish_notified(n);
++    n->state = GRCORE_WAIT_NODE_IDLE;
+     c->wait_interrupted = false;
+     return GRCORE_WAIT_OK;
+   }

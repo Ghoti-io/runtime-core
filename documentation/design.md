@@ -2762,14 +2762,16 @@ to the log's format. A replay answers from the log without touching a
 queue or the clock, and an operation the log does not have there is a
 divergence.
 
-**Forced interleavings.** Three of the table's guarantees hold only in one
+**Forced interleavings.** Four of the table's guarantees hold only in one
 order of two threads' steps: a notify marks a node before it signals the
 waiter's port, a word is compared and the node queued in one critical
-section, and a notify that lands between a timeout and its dequeue counts
-the waiter, which is then told "ok". A stress test reaches the wrong order
+section, a notify that lands between a timeout and its dequeue counts the
+waiter, which is then told "ok", and a waiter that sees the mark before the
+signal does not return until the notify is done with its node and port (it
+passes through the region's mutex, which the notify holds). A stress test reaches the wrong order
 only by chance, so a defect there would pass some runs. The wait table
-therefore has five interleaving points (`src/b/wait_internal.h`): after the
-compare, after a notify's signal, before a waiter sleeps, after it stops
+therefore has six interleaving points (`src/b/wait_internal.h`): after the
+compare, after a notify's mark, after its signal, before a waiter sleeps, after it stops
 sleeping, and before a timed-out waiter dequeues itself. Each calls a hook
 that is null unless a test sets it. The library is built with hidden
 visibility, so the hook is not exported. A program that links the archive,

@@ -542,9 +542,11 @@ GRCORE_Result grcore_region_notify(GRCORE_Region * region,
     if (n->offset == offset) {
       unlink_waiter(region, n);
       /* Before the wake, so that a waiter that sees its port's condition
-       * signalled sees the state too. The port is alive: its context takes
-       * its nodes off this queue, under this mutex, before it lets it go. */
+       * signalled sees the state too. The node and its port stay until the
+       * wake is done: a waiter that sees the mark passes through this mutex
+       * before it uses the node again or returns (b/wait.c). */
       __atomic_store_n(&n->state, GRCORE_WAIT_NODE_NOTIFIED, __ATOMIC_RELEASE);
+      grcore_wait_point(GRCORE_WAIT_POINT_MARKED, n);
       if (n->async) {
         grcore_port_wait_resolve(n->port, n);
       } else {

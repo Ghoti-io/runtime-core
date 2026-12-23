@@ -1,0 +1,19 @@
+# 25 continue returns on the mark
+# defect: a continued wait that sees a notify's mark returns without the region's mutex, under the notify
+# caught by: the forced interleaving that holds the notify between its mark and its signal
+# test: testWait
+# filter: Wait.AContinueThatSeesTheMarkWaitsForTheNotifyToFinish
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/wait.c
++++ b/src/b/wait.c
+@@ -226,7 +226,7 @@
+   GRCORE_WaitNode * n = &context->wait_node;
+   GRCORE_WaitOutcome outcome;
+   if (__atomic_load_n(&n->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_NOTIFIED) {
+-    finish_notified(n);
++    n->state = GRCORE_WAIT_NODE_IDLE;
+     context->wait_interrupted = false;
+     outcome = GRCORE_WAIT_OK; /* notified while the engine was away */
+   } else {

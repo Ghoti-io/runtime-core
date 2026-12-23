@@ -531,6 +531,9 @@ struct Forced {
   std::atomic<bool> checked_once{false};
   std::atomic<bool> stored{false};
   std::atomic<bool> stored_before_queued{false};
+  std::atomic<bool> marked{false};
+  std::atomic<bool> returned{false};
+  std::atomic<bool> returned_before_signal{false};
   World * w = nullptr;
   size_t offset = 0;
   std::thread storer;
@@ -549,6 +552,25 @@ void forced_hook(GRCORE_WaitPoint point, const GRCORE_WaitNode * node) {
   case GRCORE_WAIT_POINT_LEFT:
     f.left++;
     break;
+  case GRCORE_WAIT_POINT_MARKED: {
+    if (f.forcing != point) {
+      break;
+    }
+    // Hold the notify, which has the node's port still to signal, until the
+    // waiter has stopped sleeping by itself; then give it time to return,
+    // which it must not do yet.
+    f.marked = true;
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (f.left.load() == 0 && std::chrono::steady_clock::now() < until) {
+      std::this_thread::yield();
+    }
+    until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (!f.returned.load() && std::chrono::steady_clock::now() < until) {
+      std::this_thread::yield();
+    }
+    f.returned_before_signal = f.returned.load();
+    break;
+  }
   case GRCORE_WAIT_POINT_SIGNALLED: {
     if (f.forcing != point) {
       break;
@@ -627,6 +649,71 @@ TEST(Wait, ANotifyMarksTheWaiterBeforeItSignalsIt) {
   a.join();
   EXPECT_EQ(f.slept_after_signal.load(), 0) << "the waiter slept again after its signal";
   EXPECT_EQ(out, GRCORE_WAIT_OK);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, AWaiterThatTimesOutAfterItsMarkWaitsForTheNotifyToFinish) {
+  // The notify still has to read the node and signal its port. A waiter that
+  // returned on the mark alone could wait again on the same node, or destroy
+  // its context, under it.
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  Forced f(GRCORE_WAIT_POINT_MARKED);
+  f.node = &c->wait_node;
+  HookScope scope(f);
+  GRCORE_WaitOutcome out = GRCORE_WAIT_REQUEST;
+  Agent a(c, [&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 300000000, &out), GRCORE_OK);
+    f.returned = true;
+    return GRCORE_STEP_FINISHED;
+  });
+  ASSERT_TRUE(queued(w, 0, 1));
+  size_t woken = 0;
+  EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 1u);
+  a.join();
+  EXPECT_TRUE(f.marked.load());
+  EXPECT_GT(f.left.load(), 0);
+  EXPECT_FALSE(f.returned_before_signal.load()) << "the wait returned while the notify held its node";
+  EXPECT_EQ(out, GRCORE_WAIT_OK);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, AContinueThatSeesTheMarkWaitsForTheNotifyToFinish) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(c, &port), GRCORE_OK);
+  Forced f(GRCORE_WAIT_POINT_MARKED);
+  f.node = &c->wait_node;
+  HookScope scope(f);
+  GRCORE_WaitOutcome first = GRCORE_WAIT_OK;
+  GRCORE_WaitOutcome second = GRCORE_WAIT_REQUEST;
+  size_t woken = 0;
+  std::thread notifier;
+  Fn fn{[&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+    EXPECT_EQ(grcore_wait(ctx, w.r, 4, 4, 0, GRCORE_UNLIMITED, &first), GRCORE_OK);
+    notifier = std::thread([&] {
+      EXPECT_EQ(grcore_region_notify(w.r, 4, 1, &woken), GRCORE_OK);
+    });
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!f.marked.load() && std::chrono::steady_clock::now() < until) {
+      std::this_thread::yield();
+    }
+    EXPECT_EQ(grcore_wait_continue(ctx, GRCORE_UNLIMITED, &second), GRCORE_OK);
+    f.returned = true;
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  EXPECT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+  notifier.join();
+  EXPECT_TRUE(f.marked.load());
+  EXPECT_EQ(first, GRCORE_WAIT_REQUEST);
+  EXPECT_EQ(second, GRCORE_WAIT_OK);
+  EXPECT_EQ(woken, 1u);
+  EXPECT_FALSE(f.returned_before_signal.load()) << "the continue returned while the notify held its node";
+  grcore_port_release(port);
   ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
 }
 

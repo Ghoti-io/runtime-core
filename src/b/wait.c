@@ -123,6 +123,16 @@ static bool word_ok(size_t offset, size_t width) {
   return (width == 4 || width == 8) && offset % width == 0;
 }
 
+/* Ends a wait whose node a notify has marked. The notify still reads the node
+ * and wakes its port after the mark, holding the region's mutex, and this
+ * thread may have seen the mark without being woken (a timeout or a request
+ * woke it, or it had not slept). So it takes that mutex once before it lets
+ * the node be used again, or the context and its port be destroyed. */
+static void finish_notified(GRCORE_WaitNode * n) {
+  (void)grcore_region_wait_dequeue(n->region, n); /* not queued: only the mutex */
+  n->state = GRCORE_WAIT_NODE_IDLE;
+}
+
 /* Blocks on the queued node until a notify, a request or the timeout, and
  * says which. The context is parked meanwhile. */
 GRCORE_WaitHook grcore_wait_test_hook = NULL;
@@ -136,7 +146,7 @@ static GRCORE_WaitOutcome block(GRCORE_Context * c, uint64_t timeout_ns) {
   grcore_port_wait_node(c->port, c, n, timeout_ns);
   grcore_context_unpark(c);
   if (__atomic_load_n(&n->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_NOTIFIED) {
-    n->state = GRCORE_WAIT_NODE_IDLE;
+    finish_notified(n);
     c->wait_interrupted = false;
     return GRCORE_WAIT_OK;
   }
@@ -216,7 +226,7 @@ GRCORE_Result grcore_wait_continue(GRCORE_Context * context,
   GRCORE_WaitNode * n = &context->wait_node;
   GRCORE_WaitOutcome outcome;
   if (__atomic_load_n(&n->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_NOTIFIED) {
-    n->state = GRCORE_WAIT_NODE_IDLE;
+    finish_notified(n);
     context->wait_interrupted = false;
     outcome = GRCORE_WAIT_OK; /* notified while the engine was away */
   } else {

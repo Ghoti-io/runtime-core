@@ -139,6 +139,8 @@ bool grcore_wait_on_region(const GRCORE_Context * context, const GRCORE_Region *
  *
  * - ::GRCORE_WAIT_POINT_CHECKED: an enqueue has compared the word, inside the
  *   region's critical section, and has not yet queued the node.
+ * - ::GRCORE_WAIT_POINT_MARKED: a notify has marked a node it took, and has
+ *   not yet signalled its port (the region's mutex held).
  * - ::GRCORE_WAIT_POINT_SIGNALLED: a notify has signalled the port of a
  *   blocking node it took (the port's mutex released, the region's held).
  * - ::GRCORE_WAIT_POINT_SLEEP: a blocking wait is about to sleep on its
@@ -151,6 +153,7 @@ bool grcore_wait_on_region(const GRCORE_Context * context, const GRCORE_Region *
  */
 typedef enum GRCORE_WaitPoint {
   GRCORE_WAIT_POINT_CHECKED,
+  GRCORE_WAIT_POINT_MARKED,
   GRCORE_WAIT_POINT_SIGNALLED,
   GRCORE_WAIT_POINT_SLEEP,
   GRCORE_WAIT_POINT_LEFT,
