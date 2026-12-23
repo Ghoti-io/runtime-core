@@ -496,11 +496,22 @@ TEST(Wait, EveryNotifyCountIsAWaiterThatWasToldOk) {
     }));
   }
   uint64_t counted = 0;
-  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-  while (std::chrono::steady_clock::now() < until) {
+  const auto start = std::chrono::steady_clock::now();
+  // For 400 ms, and longer on a machine too busy to have shown both ends yet.
+  for (uint64_t i = 0;; i++) {
+    auto now = std::chrono::steady_clock::now();
+    if (now - start > std::chrono::seconds(20) ||
+        (now - start > std::chrono::milliseconds(400) && counted > 0 && timeouts.load() > 0)) {
+      break;
+    }
     size_t woken = 0;
     EXPECT_EQ(grcore_region_notify(w.r, 56, 1, &woken), GRCORE_OK);
     counted += woken;
+    // From nothing to three timeouts apart: with no pause at all a notify can
+    // reach every waiter before its timeout, and then nothing is raced.
+    for (auto next = now + std::chrono::microseconds(i % 16 * 10);
+         std::chrono::steady_clock::now() < next;) {
+    }
   }
   stop = true;
   for (auto & a : agents) {
