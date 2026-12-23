@@ -2785,6 +2785,17 @@ whether a notify came first. The resolved list belongs to the port, not the
 context, because a notify can take a node off the queue just as its context
 is destroyed: the port outlives both, and frees what nobody took.
 
+**Who notified it.** `Atomics.notify` settles the waiters of its own agent
+inside the call and another agent's by a job. An engine cannot work out which
+of its resolved tokens its own notify took by counting them. With the queue
+[A1, B, A2], where A1 and A2 are context A's and B another context's, a foreign
+notify of one may take A1 just before A's own notify of two takes B and A2: A's
+call answers two, and two of A's tokens are resolved, but only A2 is its own. So
+the notify writes on the node, in the region's critical section and before the
+mark, whether the notifying context is the node's own (the same port), and
+`grcore_wait_async_take_from` reports it. The flag is part of the take's logged
+answer, in a bit of the value that was already logged.
+
 **Notify** comes from any thread (`grcore_region_notify`, for a host), or
 from a guest through `grcore_wait_notify`, which is logged.
 

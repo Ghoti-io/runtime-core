@@ -68,6 +68,10 @@ typedef struct GRCORE_WaitNode {
   struct GRCORE_Port * port;
   int state; ///< `__atomic` builtins.
   bool async;
+  /** Whether the notify that took it was its own context's
+   *  grcore_wait_notify. Written under the region's mutex before the mark,
+   *  and read by the owner after it takes the node from its port. */
+  bool own;
   GRCORE_RequestKind kind;
   uint64_t token;
   struct GRCORE_WaitNode * oprev;
@@ -84,6 +88,13 @@ typedef struct GRCORE_WaitNode {
  */
 GRCORE_Result grcore_region_wait_enqueue(GRCORE_Region * region,
     GRCORE_WaitNode * node, size_t width, uint64_t expected, bool * out_equal);
+
+/**
+ * grcore_region_notify, for the context whose port is `from`, or for a host
+ * (NULL). A context without a port has no waiter, so its notify is a host's.
+ */
+void grcore_region_wait_notify(GRCORE_Region * region, size_t offset,
+    size_t count, const struct GRCORE_Port * from, size_t * out_woken);
 
 /** Takes `node` off its queue if it is still on it; whether it was. */
 bool grcore_region_wait_dequeue(GRCORE_Region * region, GRCORE_WaitNode * node);

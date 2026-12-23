@@ -278,12 +278,12 @@ GRCORE_Result grcore_wait_notify(GRCORE_Context * context,
     return r;
   }
   size_t woken = 0;
-  GRCORE_Result r = grcore_region_notify(region, offset, count, &woken);
-  if (r == GRCORE_OK && recording(context)) {
+  grcore_region_wait_notify(region, offset, count, context->port, &woken);
+  if (recording(context)) {
     log_answer(context, OP_NOTIFY, woken, 0);
   }
   *out_woken = woken;
-  return r;
+  return GRCORE_OK;
 }
 
 void grcore_wait_node_free(GRCORE_Group * group, GRCORE_WaitNode * node) {
@@ -370,7 +370,17 @@ GRCORE_Result grcore_wait_async(GRCORE_Context * context, GRCORE_Region * region
 }
 
 bool grcore_wait_async_take(GRCORE_Context * context, uint64_t * out_token) {
-  if (!owned_running(context) || out_token == NULL) {
+  bool own;
+  return grcore_wait_async_take_from(context, out_token, &own);
+}
+
+/* The first value of a take's logged answer. */
+#define TAKEN UINT64_C(1)
+#define TAKEN_OWN UINT64_C(2) /* with TAKEN: by the context's own notify */
+
+bool grcore_wait_async_take_from(
+    GRCORE_Context * context, uint64_t * out_token, bool * out_own) {
+  if (!owned_running(context) || out_token == NULL || out_own == NULL) {
     return false;
   }
   if (replaying(context)) {
@@ -380,20 +390,24 @@ bool grcore_wait_async_take(GRCORE_Context * context, uint64_t * out_token) {
       return false;
     }
     *out_token = b;
+    *out_own = (a & TAKEN_OWN) != 0;
     return true;
   }
   GRCORE_WaitNode * n = context->port == NULL ? NULL : grcore_port_wait_take(context->port);
+  uint64_t taken = 0;
   uint64_t token = 0;
   if (n != NULL) {
+    taken = TAKEN | (n->own ? TAKEN_OWN : 0);
     token = n->token;
     unown(context, n);
     grcore_wait_node_free(context->group, n);
     *out_token = token;
+    *out_own = (taken & TAKEN_OWN) != 0;
   }
   if (recording(context)) {
-    log_answer(context, OP_TAKE, n != NULL, token);
+    log_answer(context, OP_TAKE, taken, token);
   }
-  return n != NULL;
+  return taken != 0;
 }
 
 GRCORE_Result grcore_wait_async_cancel(

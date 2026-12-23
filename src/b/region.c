@@ -537,11 +537,8 @@ bool grcore_region_wait_dequeue(GRCORE_Region * region, GRCORE_WaitNode * node) 
   return queued;
 }
 
-GRCORE_Result grcore_region_notify(GRCORE_Region * region,
-    size_t offset, size_t count, size_t * out_woken) {
-  if (region == NULL) {
-    return GRCORE_ERR_INVALID;
-  }
+void grcore_region_wait_notify(GRCORE_Region * region, size_t offset,
+    size_t count, const GRCORE_Port * from, size_t * out_woken) {
   size_t woken = 0;
   GCU_MUTEX_LOCK(region->mutex);
   GRCORE_WaitNode * n = region->wait_head;
@@ -549,6 +546,7 @@ GRCORE_Result grcore_region_notify(GRCORE_Region * region,
     GRCORE_WaitNode * next = n->qnext;
     if (n->offset == offset) {
       unlink_waiter(region, n);
+      n->own = from != NULL && n->port == from;
       /* Before the wake, so that a waiter that sees its port's condition
        * signalled sees the state too. The node and its port stay until the
        * wake is done: a waiter that sees the mark passes through this mutex
@@ -565,6 +563,16 @@ GRCORE_Result grcore_region_notify(GRCORE_Region * region,
     n = next;
   }
   GCU_MUTEX_UNLOCK(region->mutex);
+  *out_woken = woken;
+}
+
+GRCORE_Result grcore_region_notify(GRCORE_Region * region,
+    size_t offset, size_t count, size_t * out_woken) {
+  if (region == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  size_t woken = 0;
+  grcore_region_wait_notify(region, offset, count, NULL, &woken);
   if (out_woken != NULL) {
     *out_woken = woken;
   }

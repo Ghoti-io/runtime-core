@@ -1151,6 +1151,141 @@ TEST(Wait, ADeterministicContextsWaitsReplayWithoutBlocking) {
   }
 }
 
+namespace {
+
+struct Taken {
+  uint64_t token;
+  bool own;
+  bool operator==(const Taken & o) const { return token == o.token && own == o.own; }
+};
+
+uint64_t wait_async(World & w, GRCORE_Context * ctx, size_t offset) {
+  GRCORE_WaitOutcome out;
+  uint64_t token = 0;
+  EXPECT_EQ(grcore_wait_async(ctx, w.r, offset, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_OK);
+  EXPECT_EQ(out, GRCORE_WAIT_OK);
+  return token;
+}
+
+size_t wait_notify(World & w, GRCORE_Context * ctx, size_t offset, size_t count) {
+  size_t woken = 0;
+  EXPECT_EQ(grcore_wait_notify(ctx, w.r, offset, count, &woken), GRCORE_OK);
+  return woken;
+}
+
+std::vector<Taken> take_all(GRCORE_Context * ctx) {
+  std::vector<Taken> all;
+  Taken t{};
+  while (grcore_wait_async_take_from(ctx, &t.token, &t.own)) {
+    all.push_back(t);
+  }
+  return all;
+}
+
+} // namespace
+
+TEST(Wait, ATakeSaysWhetherItsOwnContextNotifiedIt) {
+  World w;
+  GRCORE_Context * a = make(w, kAll);
+  GRCORE_Context * b = make(w, kAll);
+  auto as_b = [&](std::function<void(GRCORE_Context *)> body) {
+    Fn fn{[&](GRCORE_Context * ctx) {
+      body(ctx);
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    EXPECT_EQ(grcore_run(b, fn_entry, &fn, &o), GRCORE_OK);
+  };
+  Fn fn{[&](GRCORE_Context * ctx) {
+    // The queue is a1, b1, a2. The other context takes a1; then this one
+    // takes b1 and a2, and must not claim a1 with them.
+    uint64_t a1 = wait_async(w, ctx, 0);
+    uint64_t b1 = 0;
+    as_b([&](GRCORE_Context * other) { b1 = wait_async(w, other, 0); });
+    uint64_t a2 = wait_async(w, ctx, 0);
+    as_b([&](GRCORE_Context * other) { EXPECT_EQ(wait_notify(w, other, 0, 1), 1u); });
+    EXPECT_EQ(wait_notify(w, ctx, 0, 2), 2u);
+    EXPECT_EQ(take_all(ctx), (std::vector<Taken>{{a1, false}, {a2, true}}));
+    as_b([&](GRCORE_Context * other) {
+      EXPECT_EQ(take_all(other), (std::vector<Taken>{{b1, false}})) << "a's notify, not b's own";
+    });
+    // A host's notify is nobody's own, though it runs on this thread.
+    uint64_t a3 = wait_async(w, ctx, 0);
+    size_t woken = 0;
+    EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &woken), GRCORE_OK);
+    EXPECT_EQ(woken, 1u);
+    // The older take gives the same order, and drops the flag.
+    uint64_t a4 = wait_async(w, ctx, 0);
+    uint64_t a5 = wait_async(w, ctx, 0);
+    EXPECT_EQ(wait_notify(w, ctx, 0, 2), 2u);
+    Taken t{};
+    EXPECT_TRUE(grcore_wait_async_take_from(ctx, &t.token, &t.own));
+    EXPECT_EQ(t, (Taken{a3, false}));
+    EXPECT_TRUE(grcore_wait_async_take(ctx, &t.token));
+    EXPECT_EQ(t.token, a4);
+    // A refusal writes nothing, and takes nothing.
+    t = {99, true};
+    EXPECT_FALSE(grcore_wait_async_take_from(ctx, nullptr, &t.own));
+    EXPECT_FALSE(grcore_wait_async_take_from(ctx, &t.token, nullptr));
+    EXPECT_FALSE(grcore_wait_async_take_from(nullptr, &t.token, &t.own));
+    EXPECT_FALSE(grcore_wait_async_take_from(b, &t.token, &t.own)) << "not running";
+    EXPECT_EQ(t, (Taken{99, true}));
+    EXPECT_EQ(take_all(ctx), (std::vector<Taken>{{a5, true}}));
+    EXPECT_FALSE(grcore_wait_async_take_from(ctx, &t.token, &t.own));
+    EXPECT_EQ(t, (Taken{99, true})) << "nothing resolved";
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  ASSERT_EQ(grcore_run(a, fn_entry, &fn, &o), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(a), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(b), GRCORE_OK);
+}
+
+TEST(Wait, WhoNotifiedATokenIsRecordedAndReplayed) {
+  std::vector<unsigned char> log;
+  std::vector<Taken> recorded;
+  for (bool replay : {false, true}) {
+    World w;
+    GRCORE_Context * c = make(w, GRCORE_CAPABILITY_BLOCK, true);
+    GRCORE_Recorder * rec = nullptr;
+    if (replay) {
+      ASSERT_EQ(grcore_context_replay(c, log.data(), log.size(), nullptr, "wait-own", nullptr, 0, nullptr),
+          GRCORE_OK);
+    } else {
+      ASSERT_EQ(grcore_recorder_create(nullptr, nullptr, &rec), GRCORE_OK);
+      ASSERT_EQ(grcore_recorder_set_identity(rec, "wait-own", nullptr, 0), GRCORE_OK);
+      ASSERT_EQ(grcore_context_record(c, rec), GRCORE_OK);
+    }
+    std::vector<Taken> seen;
+    Fn fn{[&](GRCORE_Context * ctx) {
+      uint64_t first = wait_async(w, ctx, 0);
+      uint64_t second = wait_async(w, ctx, 0);
+      if (!replay) { // the host, which a replay does not have
+        EXPECT_EQ(grcore_region_notify(w.r, 0, 1, nullptr), GRCORE_OK);
+      }
+      EXPECT_EQ(wait_notify(w, ctx, 0, 5), 1u);
+      seen = take_all(ctx);
+      EXPECT_EQ(seen, (std::vector<Taken>{{first, false}, {second, true}})) << "replay " << replay;
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    if (replay) {
+      EXPECT_EQ(seen, recorded);
+      EXPECT_EQ(grcore_replay_finish(c), GRCORE_OK);
+    } else {
+      recorded = seen;
+      const void * b = nullptr;
+      size_t n = 0;
+      ASSERT_EQ(grcore_recorder_bytes(rec, &b, &n), GRCORE_OK);
+      log.assign(static_cast<const unsigned char *>(b), static_cast<const unsigned char *>(b) + n);
+      ASSERT_EQ(grcore_context_recorder_detach(c), GRCORE_OK);
+      grcore_recorder_destroy(rec);
+    }
+    ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

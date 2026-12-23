@@ -44,7 +44,8 @@
  * **An asynchronous wait** (::grcore_wait_async) does not block and needs no
  * capability. A notify resolves it by posting a request kind the engine
  * chose; the engine's handler takes the resolved tokens with
- * ::grcore_wait_async_take. The engine owns any timeout and ends one with
+ * ::grcore_wait_async_take, or ::grcore_wait_async_take_from to learn whether
+ * the context's own notify resolved them. The engine owns any timeout and ends one with
  * ::grcore_wait_async_cancel.
  *
  * **Record and replay.** A recording context logs what each of these calls
@@ -197,6 +198,30 @@ GRCORE_API GRCORE_Result grcore_wait_async(GRCORE_Context * context,
  */
 GRCORE_API bool grcore_wait_async_take(
     GRCORE_Context * context, uint64_t * out_token);
+
+/**
+ * @brief ::grcore_wait_async_take, saying also whether the context woke the
+ *   wait itself.
+ *
+ * An engine that settles its own waiters inside its own notify, and the others
+ * from a job, needs to know which a token is. Counting cannot tell it: another
+ * thread's notify may take one of the context's waits just before, and then
+ * the context's own takes one fewer. So the notify records it on the wait as
+ * it takes it off the queue.
+ *
+ * Tokens come in the order they were notified in, as from
+ * ::grcore_wait_async_take; the two may be mixed.
+ *
+ * @param context The context. The caller must own it, and it must be running.
+ * @param out_token Receives its token.
+ * @param out_own Receives true exactly when a ::grcore_wait_notify made by
+ *   this same context took the wait; false for another context's, and for a
+ *   host's ::grcore_region_notify.
+ * @return True when there was one. False, with nothing written, when none is
+ *   resolved, for a bad argument, or for a replay that diverged here.
+ */
+GRCORE_API bool grcore_wait_async_take_from(
+    GRCORE_Context * context, uint64_t * out_token, bool * out_own);
 
 /**
  * @brief Ends an asynchronous wait that timed out.

@@ -1,0 +1,19 @@
+# 31 who notified is not logged
+# defect: a recorded take leaves out whether the context notified it itself, so a replay answers differently
+# caught by: a recording and its replay
+# test: testWait
+# filter: Wait.WhoNotifiedATokenIsRecordedAndReplayed
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/wait.c
++++ b/src/b/wait.c
+@@ -405,7 +405,7 @@
+     *out_own = (taken & TAKEN_OWN) != 0;
+   }
+   if (recording(context)) {
+-    log_answer(context, OP_TAKE, taken, token);
++    log_answer(context, OP_TAKE, taken & TAKEN, token);
+   }
+   return taken != 0;
+ }

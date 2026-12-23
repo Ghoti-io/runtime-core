@@ -397,6 +397,7 @@
 #define grcore_wait_notify GHOTIIO_RUNTIME_CORE(grcore_wait_notify)
 #define grcore_wait_async GHOTIIO_RUNTIME_CORE(grcore_wait_async)
 #define grcore_wait_async_take GHOTIIO_RUNTIME_CORE(grcore_wait_async_take)
+#define grcore_wait_async_take_from GHOTIIO_RUNTIME_CORE(grcore_wait_async_take_from)
 #define grcore_wait_async_cancel GHOTIIO_RUNTIME_CORE(grcore_wait_async_cancel)
 #define grcore_region_waiters GHOTIIO_RUNTIME_CORE(grcore_region_waiters)
 #define grcore_region_create GHOTIIO_RUNTIME_CORE(grcore_region_create)
