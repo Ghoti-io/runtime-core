@@ -2368,10 +2368,28 @@ compiled or cached stays valid while another thread grows the region.
 runs on any thread, serialized per region. It refuses a length past the
 maximum (`ERR_LIMIT`) and a shrink (`ERR_INVALID`, as growable buffers
 refuse one). It then commits the new pages and charges them to the group, and
-only then stores the length with release ordering. `grcore_region_length`
-reads it with acquire ordering. A reader that sees a length can therefore
-touch every byte below it, and a grow that is refused (by the group's limit,
-or by the pages) leaves the length where it was. New bytes read as zero.
+only then stores the length. `grcore_region_length` reads it with acquire
+ordering. A reader that sees a length can therefore touch every byte below it,
+and a grow that is refused (by the group's limit, or by the pages) leaves the
+length where it was. New bytes read as zero.
+
+**Growth is in the total order of `Atomics`.** The store is sequentially
+consistent, and `grcore_region_length_seq_cst` reads with a sequentially
+consistent load. ECMA-262 reads a growable shared buffer's length `seq-cst` in
+most places, so a program may combine a growth with an `Atomics` operation on
+another buffer: thread A grows, then loads x; thread B stores x, then reads the
+length. A release store and an acquire load allow both threads to read the old
+value. The bounds check of a plain access does not need the order and keeps the
+acquire load, which is cheaper on some processors.
+
+`test_region.cpp` runs that store-buffering shape for many rounds. What it can
+show depends on the processor. On x86-64 every load is ordered after an earlier
+locked instruction, and the store is one, so no weaker order in this source
+fails there. On AArch64 a release store and an acquire load compile to the same
+instructions as the sequentially consistent ones (`stlr`, `ldar`) unless the
+compiler may use `ldapr`; a relaxed read of the length is the defect the test
+can see. The test first tries the shape with nothing ordered, and skips by name
+where the machine never shows the reordering, because there it proves nothing.
 
 **Charged to the group, once.** The committed bytes, in whole pages, go on
 the group's meter, where the group's limit applies to them, and

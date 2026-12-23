@@ -11,6 +11,7 @@
 #include "test_helpers.h"
 
 #include <ghoti.io/runtime-core/b/region.h>
+#include <ghoti.io/runtime-core/b/shared.h>
 #include <ghoti.io/runtime-core/b/snapshot.h>
 
 #include <atomic>
@@ -523,6 +524,141 @@ TEST(Region, RegionPagesWithAMissingMemberAreRefused) {
   ASSERT_EQ(grcore_region_create(g.g, 1, 1u << 20, &r), GRCORE_OK);
   EXPECT_EQ(host.reservations, 0);
   grcore_region_release(r);
+}
+
+namespace {
+
+/* Two threads that meet once a round. The one that gives the signal is ahead
+ * by the time the signal takes to arrive, which differs by machine, so each
+ * also waits a little, by a length that changes from round to round: some
+ * rounds then bring the two together within a few instructions. */
+struct Rounds {
+  std::atomic<uint32_t> go{0};
+  std::atomic<uint32_t> done{0};
+
+  static void until(const std::atomic<uint32_t> & at, uint32_t value) {
+    for (int spins = 0; at.load(std::memory_order_acquire) != value; spins++) {
+      if (spins > 2000) {
+        std::this_thread::yield(); // fewer processors than threads
+      }
+    }
+  }
+
+  static void pause(uint32_t steps) {
+    volatile uint32_t left = steps;
+    while (left != 0) {
+      left = left - 1;
+    }
+  }
+
+  /* Runs `a` here and `b` on another thread, each once a round, then `judge`,
+   * which says whether to go on. */
+  template <class A, class B, class J>
+  void run(uint32_t rounds, A a, B b, J judge) {
+    std::atomic<bool> stop{false};
+    std::thread other([&] {
+      for (uint32_t i = 1;; i++) {
+        until(go, i);
+        if (stop.load(std::memory_order_acquire)) {
+          return;
+        }
+        pause(i / 64 % 8);
+        b(i);
+        done.store(i, std::memory_order_release);
+      }
+    });
+    uint32_t i = 1;
+    for (bool more = true; more && i <= rounds; i++) {
+      go.store(i, std::memory_order_release);
+      pause(i % 64);
+      a(i);
+      until(done, i);
+      more = judge(i);
+    }
+    stop.store(true, std::memory_order_release);
+    go.store(i, std::memory_order_release);
+    other.join();
+  }
+};
+
+constexpr uint32_t kLitmusRounds = 200000;
+
+/* Whether this machine, in this harness, lets two relaxed stores be passed by
+ * the loads after them: what the test below must be able to see. */
+bool shows_store_buffering() {
+  alignas(64) static uint32_t x;
+  alignas(64) static uint32_t y;
+  uint32_t saw_x = 0;
+  uint32_t saw_y = 0;
+  bool seen = false;
+  x = y = 0;
+  Rounds rounds;
+  rounds.run(
+      kLitmusRounds,
+      [&](uint32_t i) {
+        __atomic_store_n(&y, i, __ATOMIC_RELAXED);
+        saw_x = __atomic_load_n(&x, __ATOMIC_RELAXED);
+      },
+      [&](uint32_t i) {
+        __atomic_store_n(&x, i, __ATOMIC_RELAXED);
+        saw_y = __atomic_load_n(&y, __ATOMIC_RELAXED);
+      },
+      [&](uint32_t i) {
+        seen = saw_x != i && saw_y != i;
+        return !seen;
+      });
+  return seen;
+}
+
+} // namespace
+
+TEST(Region, GrowthIsInOneOrderWithTheSharedAtomics) {
+  // Store buffering: A grows a region, then loads x; B stores x, then reads
+  // the length. In one total order the first of the two stores is seen by the
+  // other thread's read, so "A read the old x and B read the old length" never
+  // happens.
+  //
+  // No weaker order planted in region.c fails here on x86-64, where the grow's
+  // locked instructions order it anyway. On arm64 the defect this sees is a
+  // relaxed load in grcore_region_length_seq_cst.
+  Group g;
+  std::vector<uint64_t> memory(kLitmusRounds / 8 + 1);
+  GRCORE_Region * grown = nullptr;
+  GRCORE_Region * words = nullptr;
+  ASSERT_EQ(grcore_region_create_external(g.g, memory.data(), 0, kLitmusRounds,
+                nullptr, nullptr, &grown), GRCORE_OK);
+  ASSERT_EQ(grcore_region_create(g.g, 4, 4, &words), GRCORE_OK);
+  auto * x = static_cast<uint32_t *>(grcore_region_data(words));
+  uint32_t saw_x = 0;
+  size_t saw_length = 0;
+  uint32_t both_old = 0;
+  uint32_t wrong = 0;
+  Rounds rounds;
+  rounds.run(
+      kLitmusRounds,
+      [&](uint32_t i) {
+        wrong += grcore_region_grow(grown, i) != GRCORE_OK;
+        saw_x = grcore_shared_atomic_load_u32(x);
+      },
+      [&](uint32_t i) {
+        grcore_shared_atomic_store_u32(x, i);
+        saw_length = grcore_region_length_seq_cst(grown);
+      },
+      [&](uint32_t i) {
+        wrong += saw_x + 1 < i || saw_x > i || saw_length + 1 < i || saw_length > i;
+        both_old += saw_x != i && saw_length != i;
+        return true;
+      });
+  EXPECT_EQ(both_old, 0u);
+  EXPECT_EQ(wrong, 0u);
+  EXPECT_EQ(grcore_region_length_seq_cst(grown), kLitmusRounds);
+  EXPECT_EQ(grcore_region_length_seq_cst(nullptr), 0u);
+  grcore_region_release(grown);
+  grcore_region_release(words);
+  if (!HasFailure() && !shows_store_buffering()) {
+    GTEST_SKIP() << "this machine never reordered an unordered store and load, "
+                    "so the rounds above prove nothing about the order";
+  }
 }
 
 int main(int argc, char ** argv) {

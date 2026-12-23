@@ -44,9 +44,12 @@
  * either way, not its reservation.
  *
  * **Length.** ::grcore_region_grow commits the new pages, charges the group
- * for them, and only then publishes the new length with a release store.
- * ::grcore_region_length reads it with an acquire load. So a reader that saw
- * a length may touch every byte below it. A region never shrinks.
+ * for them, and only then publishes the new length with a sequentially
+ * consistent store. ::grcore_region_length reads it with an acquire load. So
+ * a reader that saw a length may touch every byte below it.
+ * ::grcore_region_length_seq_cst reads it with a sequentially consistent
+ * load, which has one order with every growth and every sequentially
+ * consistent access of `b/shared.h`. A region never shrinks.
  *
  * **Charged to the group.** The bytes are on the group's meter and on no
  * context's. Creating or growing past the group's limit is refused with
@@ -207,6 +210,21 @@ GRCORE_API void * grcore_region_data(const GRCORE_Region * region);
  * @return The length; 0 for NULL.
  */
 GRCORE_API size_t grcore_region_length(const GRCORE_Region * region);
+
+/**
+ * @brief The region's length, read sequentially consistent.
+ *
+ * ::grcore_region_grow publishes with a sequentially consistent store, so
+ * every growth, every read through this function and every `Atomics`
+ * operation of `b/shared.h`, on any region, is in one total order that all
+ * threads agree on. It is the read ECMA-262 asks for where it says
+ * `seq-cst`; ::grcore_region_length is enough for a bounds check. Any thread
+ * holding a reference.
+ *
+ * @param region The region.
+ * @return The length; 0 for NULL.
+ */
+GRCORE_API size_t grcore_region_length_seq_cst(const GRCORE_Region * region);
 
 /**
  * @brief The most the region may grow to.

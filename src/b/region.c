@@ -48,7 +48,8 @@ struct GRCORE_Region {
   size_t reserved;   ///< Bytes reserved or mapped; 0 for an external region.
   size_t max_length;
   size_t committed;  ///< Bytes usable and charged (whole pages); under `mutex`.
-  size_t length;     ///< Published with release ordering; read with acquire.
+  size_t length;     ///< Published sequentially consistent; read with acquire
+                     ///< or sequentially consistent.
   size_t refs;       ///< Touched only through `__atomic` builtins.
   /** How many contexts have it attached, and whether one of them was not
    *  granted shared memory, which then holds it alone (RC-13); under
@@ -286,6 +287,10 @@ size_t grcore_region_length(const GRCORE_Region * region) {
   return region == NULL ? 0 : __atomic_load_n(&region->length, __ATOMIC_ACQUIRE);
 }
 
+size_t grcore_region_length_seq_cst(const GRCORE_Region * region) {
+  return region == NULL ? 0 : __atomic_load_n(&region->length, __ATOMIC_SEQ_CST);
+}
+
 size_t grcore_region_max_length(const GRCORE_Region * region) {
   return region == NULL ? 0 : region->max_length;
 }
@@ -320,8 +325,11 @@ GRCORE_Result grcore_region_grow(GRCORE_Region * region, size_t new_length) {
     }
   }
   if (result == GRCORE_OK) {
-    /* Usable and charged before it is published. */
-    __atomic_store_n(&region->length, new_length, __ATOMIC_RELEASE);
+    /* Usable and charged before it is published. Sequentially consistent, so
+     * that growth is in the one order of grcore_region_length_seq_cst and the
+     * operations of b/shared.h; the mutex alone gives no such order with a
+     * reader that does not take it. */
+    __atomic_store_n(&region->length, new_length, __ATOMIC_SEQ_CST);
   }
   GCU_MUTEX_UNLOCK(region->mutex);
   return result;

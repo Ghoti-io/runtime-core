@@ -405,6 +405,7 @@
 #define grcore_region_release GHOTIIO_RUNTIME_CORE(grcore_region_release)
 #define grcore_region_data GHOTIIO_RUNTIME_CORE(grcore_region_data)
 #define grcore_region_length GHOTIIO_RUNTIME_CORE(grcore_region_length)
+#define grcore_region_length_seq_cst GHOTIIO_RUNTIME_CORE(grcore_region_length_seq_cst)
 #define grcore_region_max_length GHOTIIO_RUNTIME_CORE(grcore_region_max_length)
 #define grcore_region_grow GHOTIIO_RUNTIME_CORE(grcore_region_grow)
 #define grcore_region_token GHOTIIO_RUNTIME_CORE(grcore_region_token)
