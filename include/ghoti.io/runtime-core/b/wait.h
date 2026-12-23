@@ -27,11 +27,16 @@
  * and the wasm threads proposal's `memory.atomic.wait32`, `wait64` and
  * `notify` reduce to.
  *
- * **Where waiters live.** Each region keeps its waiters, oldest first, under
- * the region's own mutex. That mutex is the critical section the spec's
+ * **Where waiters live.** Each region keeps its waiters, oldest first at each
+ * offset, under the region's own mutex. That mutex is the critical section the spec's
  * waiter list has: a wait reads the word and enqueues inside it, and a
  * notify dequeues inside it, so a store and a notify that land between the
  * read and the enqueue still wake the waiter.
+ *
+ * **What it costs.** A notify's cost depends on the waiters it wakes and not on
+ * how many others the region has, at that offset or elsewhere: it finds the
+ * oldest at its offset in at most 64 steps. An asynchronous wait's cancel finds
+ * its token in as many.
  *
  * **A blocking wait** (::grcore_wait) needs ::GRCORE_CAPABILITY_BLOCK. The
  * context is parked while it blocks, and any request posted to it ends the

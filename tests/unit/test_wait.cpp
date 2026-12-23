@@ -10,6 +10,8 @@
 
 #include "test_helpers.h"
 
+#include <algorithm>
+
 #include "../../src/b/cond_clock_internal.h"
 #include "../../src/b/context_internal.h"
 
@@ -24,7 +26,10 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <mutex>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -624,6 +629,8 @@ void forced_hook(GRCORE_WaitPoint point, const GRCORE_WaitNode * node) {
       }
       f.stored_before_queued = f.stored.load();
     }
+    break;
+  case GRCORE_WAIT_POINT_VISITED:
     break;
   }
 }
@@ -1283,6 +1290,207 @@ TEST(Wait, WhoNotifiedATokenIsRecordedAndReplayed) {
       grcore_recorder_destroy(rec);
     }
     ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  }
+}
+
+namespace {
+
+std::atomic<uint64_t> visited{0};
+
+void visit_hook(GRCORE_WaitPoint point, const GRCORE_WaitNode *) {
+  if (point == GRCORE_WAIT_POINT_VISITED) {
+    visited.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+struct VisitScope {
+  VisitScope() {
+    visited = 0;
+    __atomic_store_n(&grcore_wait_test_hook, &visit_hook, __ATOMIC_RELEASE);
+  }
+  ~VisitScope() {
+    __atomic_store_n(&grcore_wait_test_hook, static_cast<GRCORE_WaitHook>(nullptr), __ATOMIC_RELEASE);
+  }
+};
+
+constexpr uint64_t kMany = 100000;
+
+/* Runs `body` in a context that has a region of a word for each of kMany. */
+void with_many(std::function<void(GRCORE_Context *, GRCORE_Region *)> body) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Region * big = nullptr;
+  ASSERT_EQ(grcore_region_create(w.g, 4 * kMany + 64, 4 * kMany + 64, &big), GRCORE_OK);
+  ASSERT_EQ(grcore_context_region_attach(c, big), GRCORE_OK);
+  Fn fn{[&](GRCORE_Context * ctx) {
+    VisitScope scope;
+    body(ctx, big);
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  EXPECT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+  EXPECT_EQ(grcore_context_destroy(c), GRCORE_OK);
+  grcore_region_release(big);
+}
+
+} // namespace
+
+/* Each stops once it has looked at too many nodes: at the cost these tests
+ * exist to refuse, finishing would take hours. */
+
+TEST(Wait, ANotifyDoesNotPayForWaitersAtOtherOffsets) {
+  with_many([](GRCORE_Context * ctx, GRCORE_Region * big) {
+    GRCORE_WaitOutcome out;
+    uint64_t token = 0;
+    for (uint64_t i = 0; i < kMany; i++) {
+      ASSERT_EQ(grcore_wait_async(ctx, big, 8, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_OK);
+    }
+    ASSERT_EQ(grcore_region_waiters(big, 8), kMany);
+    visited = 0;
+    for (uint64_t i = 0; i < kMany && visited.load() <= 2 * kMany; i++) {
+      size_t woken = 1;
+      ASSERT_EQ(grcore_wait_notify(ctx, big, 12, GRCORE_NOTIFY_ALL, &woken), GRCORE_OK);
+      ASSERT_EQ(woken, 0u);
+    }
+    EXPECT_GE(visited.load(), kMany) << "the count is of something";
+    EXPECT_LE(visited.load(), 2 * kMany);
+    // Nor for the younger waiters at its own.
+    visited = 0;
+    for (uint64_t i = 0; i < kMany && visited.load() <= 3 * kMany; i++) {
+      size_t woken = 0;
+      ASSERT_EQ(grcore_wait_notify(ctx, big, 8, 1, &woken), GRCORE_OK);
+      ASSERT_EQ(woken, 1u);
+    }
+    EXPECT_LE(visited.load(), 3 * kMany);
+  });
+}
+
+TEST(Wait, ANotifyAmongWaitersAtManyOffsetsTakesFewSteps) {
+  with_many([](GRCORE_Context * ctx, GRCORE_Region * big) {
+    GRCORE_WaitOutcome out;
+    uint64_t token = 0;
+    const uint64_t limit = 64 * kMany;
+    for (uint64_t i = 0; i < kMany; i++) {
+      ASSERT_EQ(grcore_wait_async(ctx, big, 4 * i, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_OK);
+      ASSERT_LE(visited.load(), limit);
+    }
+    visited = 0;
+    for (uint64_t i = 0; i < kMany && visited.load() <= limit; i++) {
+      size_t woken = 0;
+      ASSERT_EQ(grcore_wait_notify(ctx, big, 4 * i, 1, &woken), GRCORE_OK);
+      ASSERT_EQ(woken, 1u);
+      ASSERT_EQ(grcore_wait_notify(ctx, big, 4 * i, 1, &woken), GRCORE_OK);
+      ASSERT_EQ(woken, 0u);
+    }
+    EXPECT_LE(visited.load(), limit);
+  });
+}
+
+TEST(Wait, ACancelFindsItsTokenWithoutAWalk) {
+  // Oldest first, as timeouts come, and newest first.
+  for (bool oldest_first : {true, false}) {
+    with_many([&](GRCORE_Context * ctx, GRCORE_Region * big) {
+      GRCORE_WaitOutcome out;
+      std::vector<uint64_t> tokens(kMany);
+      const uint64_t limit = 64 * kMany;
+      for (uint64_t i = 0; i < kMany; i++) {
+        ASSERT_EQ(grcore_wait_async(ctx, big, 8, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &tokens[i]), GRCORE_OK);
+        ASSERT_LE(visited.load(), limit);
+      }
+      visited = 0;
+      for (uint64_t i = 0; i < kMany && visited.load() <= limit; i++) {
+        bool notified = true;
+        uint64_t token = tokens[oldest_first ? i : kMany - 1 - i];
+        ASSERT_EQ(grcore_wait_async_cancel(ctx, token, &notified), GRCORE_OK);
+        ASSERT_FALSE(notified);
+      }
+      EXPECT_GE(visited.load(), kMany) << "the count is of something";
+      EXPECT_LE(visited.load(), limit);
+      EXPECT_EQ(grcore_region_waiters(big, 8), 0u);
+    });
+  }
+}
+
+TEST(Wait, AnyMixOfQueuesCancelsAndNotifiesMatchesAModel) {
+  // The model is a queue for each offset, and the order of notification.
+  struct Waiting {
+    size_t offset;
+    bool notified;
+  };
+  for (uint32_t seed = 1; seed <= 8; seed++) {
+    with_many([&](GRCORE_Context * ctx, GRCORE_Region * big) {
+      std::mt19937 rng(seed);
+      std::map<size_t, std::deque<uint64_t>> queues;
+      std::map<uint64_t, Waiting> waits;
+      std::deque<uint64_t> resolved;
+      // Neighbouring words, and words that share many low bits.
+      auto any_offset = [&]() -> size_t {
+        return rng() % 2 ? 4 * (rng() % 24) : 4096 * (rng() % 24);
+      };
+      for (int step = 0; step < 6000; step++) {
+        size_t offset = any_offset();
+        switch (rng() % 8) {
+        case 0:
+        case 1:
+        case 2:
+        case 3: { // queue
+          GRCORE_WaitOutcome out;
+          uint64_t token = 0;
+          ASSERT_EQ(grcore_wait_async(ctx, big, offset, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &token), GRCORE_OK);
+          queues[offset].push_back(token);
+          waits[token] = {offset, false};
+          break;
+        }
+        case 4:
+        case 5: { // cancel one, or a token that is not there
+          auto it = waits.lower_bound(waits.empty() ? 1 : rng() % (waits.rbegin()->first + 2));
+          uint64_t token = it == waits.end() ? UINT64_MAX - rng() % 8 : it->first;
+          bool notified = false;
+          GRCORE_Result r = grcore_wait_async_cancel(ctx, token, &notified);
+          if (it == waits.end()) {
+            ASSERT_EQ(r, GRCORE_ERR_INVALID);
+            break;
+          }
+          ASSERT_EQ(r, GRCORE_OK);
+          ASSERT_EQ(notified, it->second.notified);
+          if (!notified) {
+            auto & q = queues[it->second.offset];
+            q.erase(std::find(q.begin(), q.end(), token));
+            waits.erase(it);
+          }
+          break;
+        }
+        case 6: { // notify some
+          size_t count = rng() % 4;
+          auto & q = queues[offset];
+          size_t expected = std::min(count, q.size());
+          size_t woken = 99;
+          ASSERT_EQ(grcore_wait_notify(ctx, big, offset, count, &woken), GRCORE_OK);
+          ASSERT_EQ(woken, expected);
+          for (size_t i = 0; i < expected; i++) {
+            waits[q.front()].notified = true;
+            resolved.push_back(q.front());
+            q.pop_front();
+          }
+          ASSERT_EQ(grcore_wait_notify(ctx, big, offset + 1, GRCORE_NOTIFY_ALL, &woken), GRCORE_OK);
+          ASSERT_EQ(woken, 0u) << "no word starts there";
+          break;
+        }
+        default: { // take one
+          uint64_t token = 0;
+          ASSERT_EQ(grcore_wait_async_take(ctx, &token), !resolved.empty());
+          if (!resolved.empty()) {
+            ASSERT_EQ(token, resolved.front());
+            waits.erase(token);
+            resolved.pop_front();
+          }
+          break;
+        }
+        }
+        ASSERT_EQ(grcore_region_waiters(big, offset), queues[offset].size());
+      }
+      // What is left goes with the context.
+    });
   }
 }
 

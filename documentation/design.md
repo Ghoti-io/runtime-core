@@ -2750,8 +2750,8 @@ one.
 `notify`, reduce to: wait on a region's word if it holds a value, and wake
 up to a count of the waiters at a word, oldest first.
 
-**Where waiters live.** Each region keeps its waiters in one queue, oldest
-first, filtered by offset, under the region's own mutex. That mutex is the
+**Where waiters live.** Each region keeps its waiters in a queue for each
+offset, oldest first, under the region's own mutex. That mutex is the
 spec's waiter-list critical section: a wait reads the word and enqueues
 inside it, and a notify dequeues inside it, so a store and a notify that land
 between the read and the enqueue still find the waiter. A notify sets the
@@ -2759,9 +2759,25 @@ waiter's state before it signals the waiter's port, under the port's mutex,
 and the waiter re-checks the state under that mutex before it sleeps again:
 no wakeup is lost. The lock order is the region's mutex, then a port's, and
 nothing takes them the other way. *Rejected:* one table for the group, which
-serializes waits on unrelated buffers behind one lock; a hash on (region,
-offset), which buys nothing while a region's waiters are few and can replace
-the list behind the same interface.
+serializes waits on unrelated buffers behind one lock.
+
+**Finding a waiter costs the same however many there are.** A guest decides how
+many asynchronous waits it queues, and nobody charges it for the time another
+thread's notify spends under the region's mutex. With one queue for the whole
+region, N waiters at one word made every notify at any other word walk N nodes,
+and N timeouts walked N squared. So the waiters at one offset are a ring, and
+the oldest of each ring is in an index by offset; a context's asynchronous waits
+are in a second index of the same kind, by token (`src/b/wait_index.c`).
+
+The index is a digital search tree on the key's bits, lowest first. A walk is at
+most 64 links whatever the keys are, so a guest that picks its offsets cannot
+make it longer, and there is nothing to rebalance. Its links are inside the
+nodes, so queuing allocates nothing, which a blocking wait depends on. When the
+oldest waiter leaves, the next takes its place in the tree by a swap of
+pointers. *Rejected:* a hash table, which needs memory that can be refused when
+it grows and has a worst case a guest can aim for; and a balanced tree, which
+gives the same bound with much more code. The tests count the nodes each
+operation looks at (`GRCORE_WAIT_POINT_VISITED`), not time.
 
 **Blocking.** A wait needs the right to block (part 13). Its node is the
 context's own, embedded, so waiting never allocates and a context has one

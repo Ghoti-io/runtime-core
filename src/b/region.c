@@ -62,10 +62,10 @@ struct GRCORE_Region {
   const GRCORE_RegionPages * pages;
   GRCORE_RegionReleaseFn release;
   void * user;
-  /** Its waiters, oldest first, of every offset (RC-12, wait.c); under
-   *  `mutex`, which is the waiter list's critical section. */
-  GRCORE_WaitNode * wait_head;
-  GRCORE_WaitNode * wait_tail;
+  /** The oldest waiter of each offset that has any (RC-12, wait.c), which
+   *  leads to the others at its offset; under `mutex`, which is the waiter
+   *  list's critical section. */
+  GRCORE_WaitIndex waits;
   GCU_MUTEX_T mutex;
 };
 
@@ -480,6 +480,18 @@ void grcore_context_regions_free(GRCORE_Context * context) {
   context->regions_cap = 0;
 }
 
+/* The index's key for an offset a wait may have. Every wait's offset is a
+ * multiple of its width, 4 or 8, so the two lowest bits say nothing. */
+static uint64_t offset_key(size_t offset) {
+  return (uint64_t)offset / 4u;
+}
+
+/* The oldest waiter at `offset`, or NULL. The region's mutex is held. */
+static GRCORE_WaitNode * oldest_at(const GRCORE_Region * region, size_t offset) {
+  return offset % 4u != 0 ? NULL
+                          : grcore_wait_index_find(&region->waits, offset_key(offset));
+}
+
 GRCORE_Result grcore_region_wait_enqueue(GRCORE_Region * region,
     GRCORE_WaitNode * node, size_t width, uint64_t expected, bool * out_equal) {
   GCU_MUTEX_LOCK(region->mutex);
@@ -496,32 +508,43 @@ GRCORE_Result grcore_region_wait_enqueue(GRCORE_Region * region,
   *out_equal = value == want;
   grcore_wait_point(GRCORE_WAIT_POINT_CHECKED, node);
   if (*out_equal) {
-    node->qnext = NULL;
-    node->qprev = region->wait_tail;
-    if (region->wait_tail != NULL) {
-      region->wait_tail->qnext = node;
+    GRCORE_WaitNode * oldest =
+        grcore_wait_index_add(&region->waits, &node->at, node, offset_key(node->offset));
+    node->oldest = oldest == NULL;
+    if (oldest == NULL) {
+      node->qprev = node;
+      node->qnext = node;
     } else {
-      region->wait_head = node;
+      node->qprev = oldest->qprev;
+      node->qnext = oldest;
+      oldest->qprev->qnext = node;
+      oldest->qprev = node;
     }
-    region->wait_tail = node;
     __atomic_store_n(&node->state, GRCORE_WAIT_NODE_QUEUED, __ATOMIC_RELEASE);
   }
   GCU_MUTEX_UNLOCK(region->mutex);
   return GRCORE_OK;
 }
 
+/* The one after `node` at its offset, or NULL for the newest. */
+static GRCORE_WaitNode * next_at(const GRCORE_WaitNode * node) {
+  return node->qnext->oldest ? NULL : node->qnext;
+}
+
 /* Takes `node` off the queue. The region's mutex is held. */
 static void unlink_waiter(GRCORE_Region * region, GRCORE_WaitNode * node) {
-  if (node->qprev != NULL) {
-    node->qprev->qnext = node->qnext;
-  } else {
-    region->wait_head = node->qnext;
+  if (node->oldest) {
+    GRCORE_WaitNode * next = next_at(node);
+    if (next == NULL) {
+      grcore_wait_index_remove(&region->waits, &node->at);
+    } else {
+      grcore_wait_index_replace(&region->waits, &node->at, &next->at);
+      next->oldest = true;
+    }
+    node->oldest = false;
   }
-  if (node->qnext != NULL) {
-    node->qnext->qprev = node->qprev;
-  } else {
-    region->wait_tail = node->qprev;
-  }
+  node->qprev->qnext = node->qnext;
+  node->qnext->qprev = node->qprev;
   node->qprev = NULL;
   node->qnext = NULL;
 }
@@ -541,25 +564,23 @@ void grcore_region_wait_notify(GRCORE_Region * region, size_t offset,
     size_t count, const GRCORE_Port * from, size_t * out_woken) {
   size_t woken = 0;
   GCU_MUTEX_LOCK(region->mutex);
-  GRCORE_WaitNode * n = region->wait_head;
+  GRCORE_WaitNode * n = count == 0 ? NULL : oldest_at(region, offset);
   while (n != NULL && woken < count) {
-    GRCORE_WaitNode * next = n->qnext;
-    if (n->offset == offset) {
-      unlink_waiter(region, n);
-      n->own = from != NULL && n->port == from;
-      /* Before the wake, so that a waiter that sees its port's condition
-       * signalled sees the state too. The node and its port stay until the
-       * wake is done: a waiter that sees the mark passes through this mutex
-       * before it uses the node again or returns (b/wait.c). */
-      __atomic_store_n(&n->state, GRCORE_WAIT_NODE_NOTIFIED, __ATOMIC_RELEASE);
-      grcore_wait_point(GRCORE_WAIT_POINT_MARKED, n);
-      if (n->async) {
-        grcore_port_wait_resolve(n->port, n);
-      } else {
-        grcore_port_wait_wake(n->port, n);
-      }
-      woken++;
+    GRCORE_WaitNode * next = next_at(n);
+    unlink_waiter(region, n);
+    n->own = from != NULL && n->port == from;
+    /* Before the wake, so that a waiter that sees its port's condition
+     * signalled sees the state too. The node and its port stay until the
+     * wake is done: a waiter that sees the mark passes through this mutex
+     * before it uses the node again or returns (b/wait.c). */
+    __atomic_store_n(&n->state, GRCORE_WAIT_NODE_NOTIFIED, __ATOMIC_RELEASE);
+    grcore_wait_point(GRCORE_WAIT_POINT_MARKED, n);
+    if (n->async) {
+      grcore_port_wait_resolve(n->port, n);
+    } else {
+      grcore_port_wait_wake(n->port, n);
     }
+    woken++;
     n = next;
   }
   GCU_MUTEX_UNLOCK(region->mutex);
@@ -585,8 +606,8 @@ size_t grcore_region_waiters(GRCORE_Region * region, size_t offset) {
   }
   size_t count = 0;
   GCU_MUTEX_LOCK(region->mutex);
-  for (const GRCORE_WaitNode * n = region->wait_head; n != NULL; n = n->qnext) {
-    count += n->offset == offset;
+  for (const GRCORE_WaitNode * n = oldest_at(region, offset); n != NULL; n = next_at(n)) {
+    count++;
   }
   GCU_MUTEX_UNLOCK(region->mutex);
   return count;

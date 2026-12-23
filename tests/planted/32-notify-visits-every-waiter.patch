@@ -1,0 +1,20 @@
+# 32 notify visits every waiter
+# defect: a search for an offset looks at every waiter of each offset it passes, as one queue for the region did
+# caught by: the count of nodes looked at by notifies at an offset nobody waits at
+# test: testWait
+# filter: Wait.ANotifyDoesNotPayForWaitersAtOtherOffsets
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/wait_index.c
++++ b/src/b/wait_index.c
+@@ -42,6 +42,9 @@
+   uint64_t bits = key;
+   const GRCORE_WaitLink * at = index->root;
+   while (at != NULL) {
++    for (const GRCORE_WaitNode * n = at->node->qnext; n != at->node; n = n->qnext) {
++      grcore_wait_point(GRCORE_WAIT_POINT_VISITED, n);
++    }
+     grcore_wait_point(GRCORE_WAIT_POINT_VISITED, at->node);
+     if (at->key == key) {
+       return at->node;

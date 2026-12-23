@@ -8,12 +8,12 @@
 # The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
 --- a/src/b/region.c
 +++ b/src/b/region.c
-@@ -546,7 +546,7 @@
-     GRCORE_WaitNode * next = n->qnext;
-     if (n->offset == offset) {
-       unlink_waiter(region, n);
--      n->own = from != NULL && n->port == from;
-+      n->own = from != NULL;
-       /* Before the wake, so that a waiter that sees its port's condition
-        * signalled sees the state too. The node and its port stay until the
-        * wake is done: a waiter that sees the mark passes through this mutex
+@@ -568,7 +568,7 @@
+   while (n != NULL && woken < count) {
+     GRCORE_WaitNode * next = next_at(n);
+     unlink_waiter(region, n);
+-    n->own = from != NULL && n->port == from;
++    n->own = from != NULL;
+     /* Before the wake, so that a waiter that sees its port's condition
+      * signalled sees the state too. The node and its port stay until the
+      * wake is done: a waiter that sees the mark passes through this mutex

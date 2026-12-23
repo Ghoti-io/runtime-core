@@ -244,11 +244,11 @@ struct GRCORE_Context {
   GRCORE_Capabilities capabilities;
   /** The context's one blocking wait (RC-12, wait.c), its node embedded so
    *  that waiting never allocates; whether it ended with a request and is
-   *  still the context's to continue; its asynchronous waits (owner thread);
-   *  and the last token handed out. */
+   *  still the context's to continue; its asynchronous waits, by token
+   *  (owner thread); and the last token handed out. */
   GRCORE_WaitNode wait_node;
   bool wait_interrupted;
-  GRCORE_WaitNode * wait_async_head;
+  GRCORE_WaitIndex wait_async;
   uint64_t wait_tokens;
   /** The shared regions this context has attached (RC-10, region.c); each
    *  holds one reference. Owner thread only. */

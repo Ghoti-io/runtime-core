@@ -1,0 +1,23 @@
+# 34 oldest leaves without an heir
+# defect: the oldest waiter of an offset leaves the index and the next is not put in its place
+# caught by: the random mix of operations against a model
+# test: testWait
+# filter: Wait.AnyMixOfQueuesCancelsAndNotifiesMatchesAModel
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/region.c
++++ b/src/b/region.c
+@@ -535,10 +535,8 @@
+ static void unlink_waiter(GRCORE_Region * region, GRCORE_WaitNode * node) {
+   if (node->oldest) {
+     GRCORE_WaitNode * next = next_at(node);
+-    if (next == NULL) {
+-      grcore_wait_index_remove(&region->waits, &node->at);
+-    } else {
+-      grcore_wait_index_replace(&region->waits, &node->at, &next->at);
++    grcore_wait_index_remove(&region->waits, &node->at);
++    if (next != NULL) {
+       next->oldest = true;
+     }
+     node->oldest = false;

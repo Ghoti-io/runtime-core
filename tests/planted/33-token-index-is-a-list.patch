@@ -1,0 +1,19 @@
+# 33 token index is a list
+# defect: every key goes the same way down the index, which makes it a list of the waits
+# caught by: the count of nodes looked at while queuing and cancelling many asynchronous waits
+# test: testWait
+# filter: Wait.ACancelFindsItsTokenWithoutAWalk
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/wait_index.c
++++ b/src/b/wait_index.c
+@@ -33,7 +33,7 @@
+ /* The way down from a link: the key's next bit, lowest first, so that keys
+  * counted up from anywhere (tokens, neighbouring words) spread evenly. */
+ static unsigned next_bit(uint64_t * bits) {
+-  unsigned bit = (unsigned)(*bits & 1u);
++  unsigned bit = 0;
+   *bits >>= 1;
+   return bit;
+ }

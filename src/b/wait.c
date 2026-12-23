@@ -292,20 +292,6 @@ void grcore_wait_node_free(GRCORE_Group * group, GRCORE_WaitNode * node) {
   a->free_fn(a->ctx, node);
 }
 
-/* Takes an asynchronous node off the context's list. */
-static void unown(GRCORE_Context * c, GRCORE_WaitNode * n) {
-  if (n->oprev != NULL) {
-    n->oprev->onext = n->onext;
-  } else {
-    c->wait_async_head = n->onext;
-  }
-  if (n->onext != NULL) {
-    n->onext->oprev = n->oprev;
-  }
-  n->oprev = NULL;
-  n->onext = NULL;
-}
-
 GRCORE_Result grcore_wait_async(GRCORE_Context * context, GRCORE_Region * region,
     size_t offset, size_t width, uint64_t expected, GRCORE_RequestKind kind,
     GRCORE_WaitOutcome * out_outcome, uint64_t * out_token) {
@@ -355,11 +341,7 @@ GRCORE_Result grcore_wait_async(GRCORE_Context * context, GRCORE_Region * region
     *out_token = 0;
   } else {
     n->token = ++context->wait_tokens;
-    n->onext = context->wait_async_head;
-    if (n->onext != NULL) {
-      n->onext->oprev = n;
-    }
-    context->wait_async_head = n;
+    (void)grcore_wait_index_add(&context->wait_async, &n->by_token, n, n->token);
     *out_outcome = GRCORE_WAIT_OK;
     *out_token = n->token;
   }
@@ -399,7 +381,7 @@ bool grcore_wait_async_take_from(
   if (n != NULL) {
     taken = TAKEN | (n->own ? TAKEN_OWN : 0);
     token = n->token;
-    unown(context, n);
+    grcore_wait_index_remove(&context->wait_async, &n->by_token);
     grcore_wait_node_free(context->group, n);
     *out_token = token;
     *out_own = (taken & TAKEN_OWN) != 0;
@@ -428,16 +410,13 @@ GRCORE_Result grcore_wait_async_cancel(
     *out_notified = b != 0;
     return GRCORE_OK;
   }
-  GRCORE_WaitNode * n = context->wait_async_head;
-  while (n != NULL && n->token != token) {
-    n = n->onext;
-  }
+  GRCORE_WaitNode * n = grcore_wait_index_find(&context->wait_async, token);
   GRCORE_Result result = GRCORE_OK;
   bool notified = false;
   if (n == NULL) {
     result = GRCORE_ERR_INVALID;
   } else if (grcore_region_wait_dequeue(n->region, n)) {
-    unown(context, n);
+    grcore_wait_index_remove(&context->wait_async, &n->by_token);
     grcore_wait_node_free(context->group, n);
   } else {
     notified = true; /* resolved: it stays, to be taken */
@@ -460,20 +439,18 @@ void grcore_wait_end_run(GRCORE_Context * context) {
 
 void grcore_wait_teardown(GRCORE_Context * context) {
   grcore_wait_end_run(context);
-  GRCORE_WaitNode * n = context->wait_async_head;
-  while (n != NULL) {
-    GRCORE_WaitNode * next = n->onext;
+  while (context->wait_async.root != NULL) {
+    GRCORE_WaitNode * n = context->wait_async.root->node;
+    grcore_wait_index_remove(&context->wait_async, &n->by_token);
     if (grcore_region_wait_dequeue(n->region, n)) {
       grcore_wait_node_free(context->group, n);
     }
     /* A notified one is the port's: on its resolved list, or about to be. */
-    n = next;
   }
-  context->wait_async_head = NULL;
 }
 
 bool grcore_wait_outstanding(const GRCORE_Context * context) {
-  return context->wait_interrupted || context->wait_async_head != NULL;
+  return context->wait_interrupted || context->wait_async.root != NULL;
 }
 
 bool grcore_wait_on_region(const GRCORE_Context * context, const GRCORE_Region * region) {

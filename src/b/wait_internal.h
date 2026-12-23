@@ -24,11 +24,14 @@
  * The wait table's node and the hooks the region, the port and the context
  * give it (wait.c, b/wait.h).
  *
- * A node is in at most three lists, each under its own guard:
- * - its region's queue (`qprev`, `qnext`), under the region's mutex;
+ * A node is in at most three places, each under its own guard:
+ * - its region's queue, under the region's mutex: a ring of the waiters at one
+ *   offset, oldest first (`qprev`, `qnext`), whose oldest is in the region's
+ *   index of offsets (`at`);
  * - its port's resolved list (`rnext`), under the port's mutex, once an
  *   asynchronous node is notified;
- * - its context's asynchronous list (`oprev`, `onext`), owner thread only.
+ * - its context's index of asynchronous waits by token (`by_token`), owner
+ *   thread only.
  *
  * `state` is written under the region's mutex and read without it (with
  * acquire) by a waiter blocked on its port's condition, which a notify
@@ -58,9 +61,32 @@ enum {
   GRCORE_WAIT_NODE_NOTIFIED  ///< Taken off the queue by a notify.
 };
 
+struct GRCORE_WaitNode;
+
+/** A node's place in a ::GRCORE_WaitIndex. */
+typedef struct GRCORE_WaitLink {
+  struct GRCORE_WaitLink * parent; ///< NULL at the root.
+  struct GRCORE_WaitLink * child[2];
+  uint64_t key;
+  struct GRCORE_WaitNode * node; ///< The node this is part of.
+} GRCORE_WaitLink;
+
+/**
+ * Nodes found by a 64-bit key (wait_index.c): a digital search tree, whose
+ * link at depth d has the same lowest d bits as every link below it. A walk is
+ * therefore at most 64 links long whatever the keys, with no rebalancing, and
+ * the links are the nodes' own, so nothing here allocates or can fail.
+ */
+typedef struct GRCORE_WaitIndex {
+  GRCORE_WaitLink * root;
+} GRCORE_WaitIndex;
+
 typedef struct GRCORE_WaitNode {
+  /** The ring of its offset: the oldest's `qprev` is the newest. */
   struct GRCORE_WaitNode * qprev;
   struct GRCORE_WaitNode * qnext;
+  bool oldest;        ///< Of its offset, so `at` is in the region's index.
+  GRCORE_WaitLink at; ///< Keyed by the offset.
   GRCORE_Region * region;
   size_t offset;
   /** The context's port. Alive while the node is queued, because a context
@@ -74,10 +100,26 @@ typedef struct GRCORE_WaitNode {
   bool own;
   GRCORE_RequestKind kind;
   uint64_t token;
-  struct GRCORE_WaitNode * oprev;
-  struct GRCORE_WaitNode * onext;
+  GRCORE_WaitLink by_token; ///< Keyed by the token.
   struct GRCORE_WaitNode * rnext;
 } GRCORE_WaitNode;
+
+/* wait_index.c */
+
+/** The node with this key, or NULL. */
+GRCORE_WaitNode * grcore_wait_index_find(const GRCORE_WaitIndex * index, uint64_t key);
+
+/** Puts `link` in with `key`, or answers the node already there with it, and
+ *  then nothing is changed but `link`'s own fields. NULL when it went in. */
+GRCORE_WaitNode * grcore_wait_index_add(GRCORE_WaitIndex * index,
+    GRCORE_WaitLink * link, GRCORE_WaitNode * node, uint64_t key);
+
+/** Takes `link` out. It must be in. */
+void grcore_wait_index_remove(GRCORE_WaitIndex * index, GRCORE_WaitLink * link);
+
+/** Puts `link` where `old`, which must be in and has the same key, is. */
+void grcore_wait_index_replace(
+    GRCORE_WaitIndex * index, GRCORE_WaitLink * old, GRCORE_WaitLink * link);
 
 /* region.c */
 
@@ -161,6 +203,10 @@ bool grcore_wait_on_region(const GRCORE_Context * context, const GRCORE_Region *
  * - ::GRCORE_WAIT_POINT_TIMED_OUT: a blocking wait found itself neither
  *   notified nor requested and is about to take itself off the queue (no
  *   lock held).
+ * - ::GRCORE_WAIT_POINT_VISITED: not an order but a count: a queue, a notify,
+ *   a cancel or a take is looking at this node on its way to one, in an index
+ *   or a ring (the lock of that structure held). A test adds them up to hold
+ *   the cost of each operation to what it should be.
  */
 typedef enum GRCORE_WaitPoint {
   GRCORE_WAIT_POINT_CHECKED,
@@ -169,6 +215,7 @@ typedef enum GRCORE_WaitPoint {
   GRCORE_WAIT_POINT_SLEEP,
   GRCORE_WAIT_POINT_LEFT,
   GRCORE_WAIT_POINT_TIMED_OUT,
+  GRCORE_WAIT_POINT_VISITED,
 } GRCORE_WaitPoint;
 
 typedef void (*GRCORE_WaitHook)(GRCORE_WaitPoint point, const GRCORE_WaitNode * node);
