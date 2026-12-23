@@ -1,0 +1,20 @@
+# 36 follower is signalled without its mutex
+# defect: a stop request signals a follower's port without the port's mutex
+# caught by: the forced interleaving that posts between the follower's test of its word and its sleep
+# test: testWait
+# filter: Wait.AStopOfTheLeaderCannotFallBetweenAFollowersTestAndItsSleep
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/request.c
++++ b/src/b/request.c
+@@ -286,9 +286,7 @@
+     if (f->port != NULL) {
+       /* Under its mutex: a follower that tested its word before the line above
+        * is by now asleep, or has not yet let the mutex go to sleep. */
+-      pthread_mutex_lock(&f->port->mutex);
+       pthread_cond_broadcast(&f->port->cond);
+-      pthread_mutex_unlock(&f->port->mutex);
+     }
+   }
+ }

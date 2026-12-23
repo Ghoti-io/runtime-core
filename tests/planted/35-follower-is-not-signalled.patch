@@ -1,0 +1,18 @@
+# 35 follower is not signalled
+# defect: a stop request sets a follower's request word and does not signal its port
+# caught by: a follower blocked with no timeout, whose leader is stopped
+# test: testWait
+# filter: Wait.StoppingALeaderWakesAFollowerBlockedWithNoTimeout
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/request.c
++++ b/src/b/request.c
+@@ -287,7 +287,6 @@
+       /* Under its mutex: a follower that tested its word before the line above
+        * is by now asleep, or has not yet let the mutex go to sleep. */
+       pthread_mutex_lock(&f->port->mutex);
+-      pthread_cond_broadcast(&f->port->cond);
+       pthread_mutex_unlock(&f->port->mutex);
+     }
+   }

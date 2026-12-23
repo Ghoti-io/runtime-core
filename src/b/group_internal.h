@@ -70,9 +70,11 @@ struct GRCORE_Group {
   GRCORE_ALIGN8 uint64_t in_flight;
   /** Holds by kind (RC-33); touched only through `__atomic`. */
   GRCORE_ALIGN8 uint64_t holds[GRCORE_GROUP_HOLD_KIND_COUNT];
-  /** Guards every context's `leader` and `followers` (request.c): a follower
-   *  and its leader may be on different threads. Taken after a port's mutex,
-   *  never before. */
+  /** Guards every context's `leader` and `followers` (request.c), and every
+   *  write of a context's `port`: a follower and its leader may be on
+   *  different threads. Lock order: a region's mutex, then this, then one
+   *  port's mutex. No thread takes this while it holds a port's mutex, and
+   *  none holds two ports' (design.md, "Waking a follower"). */
   GCU_MUTEX_T follow_mutex;
 };
 

@@ -206,7 +206,9 @@ GRCORE_API GRCORE_Result grcore_context_terminate(GRCORE_Context * context);
  * It is for a context that does work on its leader's behalf, such as a
  * sandboxed module a host runs from inside a callback of the leader's run:
  * stopping the leader's run stops that work at its next poll, instead of
- * waiting for it to end or spend its own budget. The follower carries a
+ * waiting for it to end or spend its own budget. A follower that is blocked, in
+ * ::grcore_context_wait or in ::grcore_wait, is woken as by a post of its own.
+ * The follower carries a
  * mirrored request out as its own (a terminate unwinds its run, a time is
  * its keys' to decide) and its end of run clears it as usual; the leader's
  * request is untouched.

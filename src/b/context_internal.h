@@ -125,7 +125,10 @@ struct GRCORE_Context {
   uint32_t kind_count;   ///< Service kinds defined. `__atomic` builtins.
   const GRCORE_Key ** kind_keys; ///< Owner only; `kind_count` entries.
   size_t kind_capacity;
-  GRCORE_Port * port;    ///< The context's own reference. Owner only.
+  /** The context's own reference. The owner reads it freely, and writes it
+   *  under the group's `follow_mutex`, under which a post to its leader reads
+   *  it from another thread. */
+  GRCORE_Port * port;
   /* Following (b/request.h): the context whose stop requests this one also
    * receives, and the contexts that receive this one's. Under the group's
    * `follow_mutex`. */
@@ -473,10 +476,6 @@ GRCORE_Result grcore_context_port_ensure(
 
 /** @brief Cuts the port from the context and drops the context's reference. */
 void grcore_context_port_detach(GRCORE_Context * context);
-
-/** @brief Sets `bits` (stop requests only) on every follower of `context`.
- *  Takes the group's follow lock: a caller may hold a port's mutex. */
-void grcore_context_mirror_to_followers(GRCORE_Context * context, uint64_t bits);
 
 /** @brief At the start of a run or a resume: a follower takes the stop
  *  requests its leader has pending, which its own copy, cleared by the end

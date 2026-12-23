@@ -1494,6 +1494,211 @@ TEST(Wait, AnyMixOfQueuesCancelsAndNotifiesMatchesAModel) {
   }
 }
 
+/* ---- A follower that is blocked (b/request.h) --------------------------- */
+
+namespace {
+
+/* What a thread is doing, and whether it finished within `limit`. */
+bool within(const std::atomic<bool> & done, std::chrono::milliseconds limit) {
+  auto until = std::chrono::steady_clock::now() + limit;
+  while (!done.load()) {
+    if (std::chrono::steady_clock::now() > until) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+enum class Stop { kPort, kOwner, kResolved };
+
+} // namespace
+
+TEST(Wait, StoppingALeaderWakesAFollowerBlockedWithNoTimeout) {
+  for (Stop how : {Stop::kPort, Stop::kOwner, Stop::kResolved}) {
+    for (bool on_word : {true, false}) {
+      World w;
+      GRCORE_Context * leader = make(w, kAll);
+      GRCORE_Context * follower = make(w, kAll);
+      ASSERT_EQ(grcore_context_follow(follower, leader), GRCORE_OK);
+      GRCORE_Port * port = nullptr;
+      GRCORE_Port * own = nullptr;
+      ASSERT_EQ(grcore_context_port(leader, &port), GRCORE_OK);
+      ASSERT_EQ(grcore_context_port(follower, &own), GRCORE_OK);
+      Sleeps asleep{0, 0};
+      SleepScope scope(asleep);
+      std::atomic<bool> done{false};
+      GRCORE_Verdict verdict = GRCORE_VERDICT_CONTINUE;
+      Agent a(follower, [&](GRCORE_Context * ctx) {
+        if (on_word) {
+          GRCORE_WaitOutcome out = GRCORE_WAIT_OK;
+          EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, GRCORE_UNLIMITED, &out), GRCORE_OK);
+          EXPECT_EQ(out, GRCORE_WAIT_REQUEST);
+        } else {
+          bool woken = false;
+          EXPECT_EQ(grcore_context_wait(ctx, GRCORE_UNLIMITED, &woken), GRCORE_OK);
+          EXPECT_TRUE(woken);
+        }
+        done = true;
+        verdict = GRCORE_POLL(ctx);
+        return verdict == GRCORE_VERDICT_UNWIND ? GRCORE_STEP_UNWOUND : GRCORE_STEP_FINISHED;
+      });
+      while (asleep.count.load() == 0) { // the hook runs under the port's mutex
+        std::this_thread::yield();
+      }
+      switch (how) {
+      case Stop::kPort:
+        EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_TERMINATE), GRCORE_OK);
+        break;
+      case Stop::kOwner:
+        EXPECT_EQ(grcore_context_terminate(leader), GRCORE_OK);
+        break;
+      case Stop::kResolved: {
+        // The leader's asynchronous wait posts a terminate when it is notified.
+        Fn fn{[&](GRCORE_Context * ctx) {
+          GRCORE_WaitOutcome out;
+          uint64_t token = 0;
+          EXPECT_EQ(grcore_wait_async(ctx, w.r, 8, 4, 0, GRCORE_REQUEST_TERMINATE, &out, &token), GRCORE_OK);
+          return GRCORE_STEP_FINISHED;
+        }};
+        GRCORE_Outcome o;
+        EXPECT_EQ(grcore_run(leader, fn_entry, &fn, &o), GRCORE_OK);
+        size_t woken = 0;
+        EXPECT_EQ(grcore_region_notify(w.r, 8, 1, &woken), GRCORE_OK);
+        EXPECT_EQ(woken, 1u);
+        break;
+      }
+      }
+      EXPECT_TRUE(within(done, std::chrono::seconds(5)))
+          << "how " << static_cast<int>(how) << ", on a word " << on_word;
+      // Whatever happened, the follower does not stay asleep.
+      EXPECT_EQ(grcore_port_post(own, GRCORE_REQUEST_TERMINATE), GRCORE_OK);
+      a.join();
+      EXPECT_EQ(verdict, GRCORE_VERDICT_UNWIND);
+      grcore_port_release(port);
+      grcore_port_release(own);
+      ASSERT_EQ(grcore_context_destroy(follower), GRCORE_OK);
+      ASSERT_EQ(grcore_context_destroy(leader), GRCORE_OK);
+    }
+  }
+}
+
+namespace {
+
+/* Between a follower's test of its request word and its sleep, with its port's
+ * mutex held: the leader is stopped from another thread, and given time. */
+struct BetweenTestAndSleep {
+  GRCORE_Port * leader = nullptr;
+  std::thread poster;
+  std::atomic<bool> posted{false};
+  bool posted_before_sleep = false;
+};
+BetweenTestAndSleep * between = nullptr;
+
+int between_hook(uint64_t) {
+  if (!between->poster.joinable()) {
+    between->poster = std::thread([] {
+      EXPECT_EQ(grcore_port_post(between->leader, GRCORE_REQUEST_TERMINATE), GRCORE_OK);
+      between->posted = true;
+    });
+    between->posted_before_sleep = within(between->posted, std::chrono::milliseconds(200));
+  }
+  return 0;
+}
+
+} // namespace
+
+TEST(Wait, AStopOfTheLeaderCannotFallBetweenAFollowersTestAndItsSleep) {
+  World w;
+  GRCORE_Context * leader = make(w, kAll);
+  GRCORE_Context * follower = make(w, kAll);
+  ASSERT_EQ(grcore_context_follow(follower, leader), GRCORE_OK);
+  BetweenTestAndSleep b;
+  ASSERT_EQ(grcore_context_port(leader, &b.leader), GRCORE_OK);
+  between = &b;
+  __atomic_store_n(&grcore_cond_test_hook, &between_hook, __ATOMIC_RELEASE);
+  Fn fn{[&](GRCORE_Context * ctx) {
+    bool woken = false;
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(grcore_context_wait(ctx, 6000 * kMs, &woken), GRCORE_OK);
+    EXPECT_TRUE(woken);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5))
+        << "the signal was lost, and only the timeout ended the wait";
+    return GRCORE_STEP_FINISHED;
+  }};
+  GRCORE_Outcome o;
+  EXPECT_EQ(grcore_run(follower, fn_entry, &fn, &o), GRCORE_OK);
+  __atomic_store_n(&grcore_cond_test_hook, static_cast<GRCORE_CondHook>(nullptr), __ATOMIC_RELEASE);
+  ASSERT_TRUE(b.poster.joinable());
+  b.poster.join();
+  between = nullptr;
+  EXPECT_FALSE(b.posted_before_sleep) << "the post signalled without the follower's mutex";
+  grcore_port_release(b.leader);
+  ASSERT_EQ(grcore_context_destroy(follower), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(leader), GRCORE_OK);
+}
+
+TEST(Wait, ContextsThatFollowEachOtherAreStoppedFromTwoThreads) {
+  World w;
+  GRCORE_Context * a = make(w, kAll);
+  GRCORE_Context * b = make(w, kAll);
+  ASSERT_EQ(grcore_context_follow(a, b), GRCORE_OK);
+  ASSERT_EQ(grcore_context_follow(b, a), GRCORE_OK);
+  GRCORE_Port * ports[2] = {nullptr, nullptr};
+  ASSERT_EQ(grcore_context_port(a, &ports[0]), GRCORE_OK);
+  ASSERT_EQ(grcore_context_port(b, &ports[1]), GRCORE_OK);
+  std::thread posters[2];
+  for (int i = 0; i < 2; i++) {
+    posters[i] = std::thread([&, i] {
+      for (int n = 0; n < 5000; n++) {
+        EXPECT_EQ(grcore_port_post(ports[i], GRCORE_REQUEST_TIME), GRCORE_OK);
+      }
+    });
+  }
+  for (auto & t : posters) {
+    t.join();
+  }
+  EXPECT_TRUE(grcore_context_request_pending(a, GRCORE_REQUEST_TIME));
+  EXPECT_TRUE(grcore_context_request_pending(b, GRCORE_REQUEST_TIME));
+  grcore_port_release(ports[0]);
+  grcore_port_release(ports[1]);
+  ASSERT_EQ(grcore_context_destroy(a), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(b), GRCORE_OK);
+}
+
+TEST(Wait, FollowersComeAndGoWhileTheirLeaderIsStopped) {
+  // The post reads each follower's port, which the follower's thread makes
+  // and lets go. A race here is ThreadSanitizer's to see.
+  World w;
+  GRCORE_Context * leader = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(leader, &port), GRCORE_OK);
+  std::atomic<bool> stop{false};
+  std::thread poster([&] {
+    while (!stop.load()) {
+      EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_TIME), GRCORE_OK);
+      std::this_thread::yield();
+    }
+  });
+  for (int i = 0; i < 300; i++) {
+    GRCORE_Context * f = make(w, kAll);
+    EXPECT_EQ(grcore_context_follow(f, leader), GRCORE_OK);
+    Fn fn{[&](GRCORE_Context * ctx) {
+      bool woken = false; // makes the port, and the leader's post ends it
+      EXPECT_EQ(grcore_context_wait(ctx, 60000 * kMs, &woken), GRCORE_OK);
+      EXPECT_TRUE(woken);
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    EXPECT_EQ(grcore_run(f, fn_entry, &fn, &o), GRCORE_OK);
+    EXPECT_EQ(grcore_context_destroy(f), GRCORE_OK);
+  }
+  stop = true;
+  poster.join();
+  grcore_port_release(port);
+  ASSERT_EQ(grcore_context_destroy(leader), GRCORE_OK);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

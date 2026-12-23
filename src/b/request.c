@@ -167,10 +167,17 @@ static void port_free(GRCORE_Port * p) {
 GRCORE_Result grcore_context_port_ensure(
     GRCORE_Context * context, GRCORE_Port ** out_port) {
   if (context->port == NULL) {
-    GRCORE_Result r = port_create(context, &context->port);
+    GRCORE_Port * p;
+    GRCORE_Result r = port_create(context, &p);
     if (r != GRCORE_OK) {
       return r;
     }
+    /* A post to the leader reads it to wake this context (mirror_locked).
+     * Under the lock, either that post sees the port, or this context sees the
+     * request that post set when it next looks, before it sleeps. */
+    GCU_MUTEX_LOCK(context->group->follow_mutex);
+    context->port = p;
+    GCU_MUTEX_UNLOCK(context->group->follow_mutex);
   }
   *out_port = context->port;
   return GRCORE_OK;
@@ -196,10 +203,16 @@ void grcore_context_port_detach(GRCORE_Context * context) {
   if (p == NULL) {
     return;
   }
+  /* The follow lock too: a post of a stop request holds it from before it
+   * finds the context until it has woken the last follower, so the context
+   * outlives that, and its port outlives a wake from its leader. */
+  GRCORE_Group * g = context->group;
+  GCU_MUTEX_LOCK(g->follow_mutex);
   pthread_mutex_lock(&p->mutex);
   p->context = NULL;
   pthread_mutex_unlock(&p->mutex);
   context->port = NULL;
+  GCU_MUTEX_UNLOCK(g->follow_mutex);
   grcore_port_release(p);
 }
 
@@ -252,8 +265,40 @@ static bool overflow_test(const GRCORE_Port * p, GRCORE_RequestKind kind) {
       (p->overflow[word] & (UINT64_C(1) << (index % 64))) != 0;
 }
 
-/* A post, with the port's mutex held. */
-static GRCORE_Result post_locked(GRCORE_Port * port, GRCORE_RequestKind kind) {
+/* Whether a follower receives `kind`. The group's follow lock is then taken
+ * before the port's mutex (group_internal.h). */
+static bool followed(GRCORE_RequestKind kind) {
+  return kind < GRCORE_REQUEST_WORD_KINDS && (WORD_BIT(kind) & FOLLOWED_BITS) != 0;
+}
+
+/* Sets `bits` (stop requests only) on every follower of `context`, and wakes
+ * those that block. The follow lock is held, and no port's mutex. */
+static void mirror_locked(GRCORE_Context * context, uint64_t bits) {
+  for (size_t i = 0; i < context->follower_count; i++) {
+    GRCORE_Context * f = context->followers[i];
+    uint64_t mirrored = grcore_context_replaying(f)
+        ? bits & WORD_BIT(GRCORE_REQUEST_TERMINATE)
+        : bits;
+    if (mirrored == 0) {
+      continue;
+    }
+    __atomic_fetch_or(&f->request_word, mirrored, __ATOMIC_RELEASE);
+    if (f->port != NULL) {
+      /* Under its mutex: a follower that tested its word before the line above
+       * is by now asleep, or has not yet let the mutex go to sleep. */
+      pthread_mutex_lock(&f->port->mutex);
+      pthread_cond_broadcast(&f->port->cond);
+      pthread_mutex_unlock(&f->port->mutex);
+    }
+  }
+}
+
+/* A post, with the port's mutex held. `*out_posted` is the context whose
+ * followers are to receive the request too, for the caller to pass to
+ * mirror_locked once it has let the mutex go; NULL when nothing was set. */
+static GRCORE_Result post_locked(
+    GRCORE_Port * port, GRCORE_RequestKind kind, GRCORE_Context ** out_posted) {
+  *out_posted = NULL;
   GRCORE_Context * context = port->context;
   if (context == NULL || !kind_defined(context, kind)) {
     return GRCORE_ERR_INVALID;
@@ -276,8 +321,8 @@ static GRCORE_Result post_locked(GRCORE_Port * port, GRCORE_RequestKind kind) {
   /* Release: what the poster wrote before posting is visible to a poll that
    * sees the bit. */
   __atomic_fetch_or(&context->request_word, bit, __ATOMIC_RELEASE);
-  grcore_context_mirror_to_followers(context, bit & FOLLOWED_BITS);
   pthread_cond_broadcast(&port->cond);
+  *out_posted = context;
   return GRCORE_OK;
 }
 
@@ -286,9 +331,21 @@ GRCORE_Result grcore_port_post(GRCORE_Port * port, GRCORE_RequestKind kind) {
       kind == GRCORE_REQUEST_MEMORY) {
     return GRCORE_ERR_INVALID;
   }
+  GRCORE_Group * g = port->group;
+  GRCORE_Context * posted;
+  bool stop = followed(kind);
+  if (stop) {
+    GCU_MUTEX_LOCK(g->follow_mutex);
+  }
   pthread_mutex_lock(&port->mutex);
-  GRCORE_Result r = post_locked(port, kind);
+  GRCORE_Result r = post_locked(port, kind, &posted);
   pthread_mutex_unlock(&port->mutex);
+  if (stop) {
+    if (posted != NULL) {
+      mirror_locked(posted, WORD_BIT(kind));
+    }
+    GCU_MUTEX_UNLOCK(g->follow_mutex);
+  }
   return r;
 }
 
@@ -300,6 +357,15 @@ void grcore_port_wait_wake(GRCORE_Port * port, const GRCORE_WaitNode * node) {
 }
 
 void grcore_port_wait_resolve(GRCORE_Port * port, GRCORE_WaitNode * node) {
+  /* Read now: once the port's mutex is let go the owner may take the node and
+   * free it, and may let the port go. */
+  GRCORE_Group * g = port->group;
+  GRCORE_RequestKind kind = node->kind;
+  GRCORE_Context * posted;
+  bool stop = followed(kind);
+  if (stop) {
+    GCU_MUTEX_LOCK(g->follow_mutex);
+  }
   pthread_mutex_lock(&port->mutex);
   node->rnext = NULL;
   if (port->resolved_tail != NULL) {
@@ -312,9 +378,15 @@ void grcore_port_wait_resolve(GRCORE_Port * port, GRCORE_WaitNode * node) {
    * undefined; the one failure left is the overflow words' growth. The token
    * is in the list all the same, and the next request of any kind that
    * makes the engine look finds it. */
-  (void)post_locked(port, node->kind);
+  (void)post_locked(port, kind, &posted);
   pthread_cond_broadcast(&port->cond);
   pthread_mutex_unlock(&port->mutex);
+  if (stop) {
+    if (posted != NULL) {
+      mirror_locked(posted, WORD_BIT(kind));
+    }
+    GCU_MUTEX_UNLOCK(g->follow_mutex);
+  }
 }
 
 GRCORE_WaitNode * grcore_port_wait_take(GRCORE_Port * port) {
@@ -441,31 +513,15 @@ GRCORE_Result grcore_context_terminate(GRCORE_Context * context) {
   }
   __atomic_fetch_or(&context->request_word, WORD_BIT(GRCORE_REQUEST_TERMINATE),
       __ATOMIC_RELEASE);
-  grcore_context_mirror_to_followers(context, WORD_BIT(GRCORE_REQUEST_TERMINATE));
+  GCU_MUTEX_LOCK(context->group->follow_mutex);
+  mirror_locked(context, WORD_BIT(GRCORE_REQUEST_TERMINATE));
+  GCU_MUTEX_UNLOCK(context->group->follow_mutex);
   return GRCORE_OK;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Following                                                                 */
 /* ------------------------------------------------------------------------- */
-
-void grcore_context_mirror_to_followers(GRCORE_Context * context, uint64_t bits) {
-  if (bits == 0) {
-    return;
-  }
-  GRCORE_Group * g = context->group;
-  GCU_MUTEX_LOCK(g->follow_mutex);
-  for (size_t i = 0; i < context->follower_count; i++) {
-    GRCORE_Context * f = context->followers[i];
-    uint64_t mirrored = grcore_context_replaying(f)
-        ? bits & WORD_BIT(GRCORE_REQUEST_TERMINATE)
-        : bits;
-    if (mirrored != 0) {
-      __atomic_fetch_or(&f->request_word, mirrored, __ATOMIC_RELEASE);
-    }
-  }
-  GCU_MUTEX_UNLOCK(g->follow_mutex);
-}
 
 void grcore_context_follow_sync(GRCORE_Context * context) {
   if (context->leader == NULL) {

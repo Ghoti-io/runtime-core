@@ -1,0 +1,20 @@
+# 37 port is made without the follow lock
+# defect: a context's port is written without the lock under which its leader's posts read it
+# caught by: ThreadSanitizer, with followers that come and go while their leader is stopped
+# test: testWait
+# filter: Wait.FollowersComeAndGoWhileTheirLeaderIsStopped
+# arm: tsan
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/request.c
++++ b/src/b/request.c
+@@ -175,9 +175,7 @@
+     /* A post to the leader reads it to wake this context (mirror_locked).
+      * Under the lock, either that post sees the port, or this context sees the
+      * request that post set when it next looks, before it sleeps. */
+-    GCU_MUTEX_LOCK(context->group->follow_mutex);
+     context->port = p;
+-    GCU_MUTEX_UNLOCK(context->group->follow_mutex);
+   }
+   *out_port = context->port;
+   return GRCORE_OK;

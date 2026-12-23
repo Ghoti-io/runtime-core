@@ -329,6 +329,48 @@ queued. A test hook answers for the condition wait (`grcore_cond_test_hook`), so
 that early and failed sleeps can be forced. The profiler's timer thread uses the
 same loop.
 
+**Waking a follower.** A context may follow another of its group
+(`grcore_context_follow`): a terminate or a time request posted to the leader is
+set on the follower too. The follower may be on another thread, and it may be
+blocked, in `grcore_context_wait` or in a wait on a region's word, so setting
+its request word is not enough: its port is signalled as well. Setting the word
+alone, as this library first did, left a follower with no timeout asleep after
+its leader had been terminated.
+
+Signalling takes the follower's port mutex, and the post already takes the
+leader's, so the order of locks has to be settled. It is: a region's mutex, then
+the group's follow lock, then one port's mutex. The argument that nothing can
+deadlock is in three parts.
+
+- *No thread holds two ports' mutexes.* Two contexts may follow each other, and
+  then two posts would take the same two mutexes in opposite orders. A post of
+  a stop request instead takes the follow lock first, sets the word and signals
+  under the leader's port mutex, lets that go, and then takes each follower's in
+  turn.
+- *No thread takes the follow lock while it holds a port's mutex.* Whether a kind
+  is one that followers receive is known from the kind alone, so a post decides
+  it before it takes the port's mutex. The other holders of the follow lock
+  (following, the sync at the start of a run, creating a port, and destroying a
+  context) hold no port's mutex when they take it, and none takes a region's
+  mutex under it.
+- *A notify holds its region's mutex throughout*, because the waiter's node and
+  port must stay (part 14). It takes the follow lock under it when the kind an
+  asynchronous wait posts is a stop request, and that is the first lock of the
+  order.
+
+What the follow lock guards makes the rest safe. A context's port is created and
+let go under it, and destroying a context takes it, before the context leaves
+its port and again before it leaves its followers. So from the moment a post has
+found its context until it has woken the last follower, neither the context nor
+any follower, nor a follower's port, can go away, although no port's mutex is
+held across. No wake is lost either. A follower tests its word under its port's
+mutex and sleeps on the condition, which lets the mutex go; the post sets the
+word and then takes that mutex to signal, so it signals after the test only if
+the follower already sleeps. A follower that has no port yet creates one under
+the follow lock and tests its word afterwards: either the post saw the port, or
+the follower sees the word. The cost is on the post of a stop request, which took
+the follow lock before too. Every other post, and the poll, is unchanged.
+
 **Rejected: a mutex or a condition variable on the poll.** The poll runs at
 every loop back-edge and function entry. A lock there would cost on a path
 that is nearly always empty, and the JIT cannot emit one inline.
@@ -2757,8 +2799,9 @@ inside it, and a notify dequeues inside it, so a store and a notify that land
 between the read and the enqueue still find the waiter. A notify sets the
 waiter's state before it signals the waiter's port, under the port's mutex,
 and the waiter re-checks the state under that mutex before it sleeps again:
-no wakeup is lost. The lock order is the region's mutex, then a port's, and
-nothing takes them the other way. *Rejected:* one table for the group, which
+no wakeup is lost. The lock order is the region's mutex, then a port's (with
+the group's follow lock between them for a stop request; "Waking a follower",
+part 2), and nothing takes them the other way. *Rejected:* one table for the group, which
 serializes waits on unrelated buffers behind one lock.
 
 **Finding a waiter costs the same however many there are.** A guest decides how

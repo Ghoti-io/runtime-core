@@ -37,8 +37,9 @@
  * acquire) by a waiter blocked on its port's condition, which a notify
  * broadcasts after the write.
  *
- * Lock order: a region's mutex, then a port's. Nothing takes them the other
- * way round.
+ * Lock order: a region's mutex, then the group's follow lock (when the
+ * request a notify posts is one that followers receive), then a port's.
+ * Nothing takes them in any other order.
  */
 
 #ifndef GHOTI_IO_GRCORE_SRC_B_WAIT_INTERNAL_H
