@@ -168,12 +168,14 @@ GRCORE_SHARED_DECLARE_ATOMICS(64)
 /**
  * @brief Whether an atomic operation of `width` bytes is lock-free.
  *
- * True for 1, 2, 4 and 8 on every target this library builds for (it does not
- * build elsewhere), false for any other width. This is the answer
- * `Atomics.isLockFree` gives.
+ * True for 1, 2 and 4 on every target this library builds for (it does not
+ * build elsewhere), and for 8 where the target has the instructions. Where it
+ * has not (32-bit PowerPC) the 8-byte operations work and shared memory is
+ * offered all the same, under cutil's lock, and the answer for 8 is false.
+ * False for any other width. This is the answer `Atomics.isLockFree` gives.
  *
  * @param width The width in bytes.
- * @return Whether it is one of the four.
+ * @return Whether operations of that width take no lock.
  */
 GRCORE_API bool grcore_shared_is_lock_free(size_t width);
 

@@ -284,8 +284,14 @@ TEST(SharedAtomics, StoresAndLoadsAreSequentiallyConsistent) {
 }
 
 TEST(SharedAtomics, TheFourWidthsAndNoOthersAreLockFree) {
+  // The 8-byte ones take a lock where the target has no instructions for them.
+#if !defined(__GCC_ATOMIC_LLONG_LOCK_FREE) || __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+  const bool eight = false;
+#else
+  const bool eight = true;
+#endif
   for (size_t width = 0; width <= 17; width++) {
-    bool want = width == 1 || width == 2 || width == 4 || width == 8;
+    bool want = width == 1 || width == 2 || width == 4 || (width == 8 && eight);
     EXPECT_EQ(grcore_shared_is_lock_free(width), want) << width;
   }
 }

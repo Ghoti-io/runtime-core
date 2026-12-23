@@ -2532,7 +2532,8 @@ specifications require of them. Each returns the value the element held
 before it, and compare-exchange returns what it found whether or not it
 wrote, because that value, not a flag, is what both languages hand back.
 `grcore_shared_is_lock_free` gives `Atomics.isLockFree`'s answer: true for 1,
-2, 4 and 8 bytes. Waiting on an element and notifying it are the group's wait
+2 and 4 bytes, and for 8 except where those operations take cutil's lock.
+Shared memory is offered on such a target like on any other. Waiting on an element and notifying it are the group's wait
 table, not this module: a wait has to stop for a pause or a termination of the
 waiting context, which only the group can see.
 
