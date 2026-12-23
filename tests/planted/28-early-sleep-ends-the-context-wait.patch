@@ -1,0 +1,18 @@
+# 28 early sleep ends the context wait
+# defect: a context's wait for a request takes any end of its sleep for the timeout
+# caught by: the hook that answers for the condition wait, and the monotonic clock around the wait
+# test: testWait
+# filter: Wait.ATimeoutIsAnsweredOnlyAtItsDeadlineHoweverTheSleepEnds
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/request.c
++++ b/src/b/request.c
+@@ -573,6 +573,7 @@
+   while (__atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) == 0 &&
+       (left = grcore_deadline_left(deadline)) != 0) {
+     grcore_cond_sleep(&port->cond, &port->mutex, left);
++    break;
+   }
+   bool woken =
+       __atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) != 0;

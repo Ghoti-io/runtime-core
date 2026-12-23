@@ -1,0 +1,18 @@
+# 27 early sleep ends the wait
+# defect: a blocking wait takes any end of its sleep for the timeout, and leaves the queue before its deadline
+# caught by: the hook that answers for the condition wait, too early
+# test: testWait
+# filter: Wait.AnEarlyEndOfTheSleepNeitherEndsTheWaitNorLosesItsPlace
+# arm: release
+#
+# The patch applies with fuzz 0; tools/check-planted.sh names one that no longer does.
+--- a/src/b/request.c
++++ b/src/b/request.c
+@@ -345,6 +345,7 @@
+      * could wait again. */
+     grcore_wait_point(GRCORE_WAIT_POINT_SLEEP, node);
+     grcore_cond_sleep(&port->cond, &port->mutex, left);
++    break;
+   }
+   pthread_mutex_unlock(&port->mutex);
+   grcore_wait_point(GRCORE_WAIT_POINT_LEFT, node);

@@ -10,6 +10,7 @@
 
 #include "test_helpers.h"
 
+#include "../../src/b/cond_clock_internal.h"
 #include "../../src/b/context_internal.h"
 
 #include <ghoti.io/runtime-core/b/recorder.h>
@@ -20,6 +21,7 @@
 #include <ghoti.io/runtime-core/b/wait.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -769,6 +771,175 @@ TEST(Wait, AStoreAndNotifyCannotFallBetweenTheCheckAndTheEnqueue) {
   }
   EXPECT_FALSE(f.stored_before_queued.load()) << "the notify ran inside the critical section";
   EXPECT_EQ(out, GRCORE_WAIT_OK) << "the notify found the waiter";
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+namespace {
+
+/* Answers for the condition wait: `answer` for the first `times` sleeps, and
+ * then the real wait. `watched`, when set, must be queued at each of those. */
+struct Sleeps {
+  int answer;
+  int times;
+  std::atomic<int> count{0};
+  std::atomic<int> unqueued{0};
+  const GRCORE_WaitNode * watched = nullptr;
+};
+Sleeps * sleeps = nullptr;
+
+int sleep_hook(uint64_t) {
+  bool early = sleeps->count.load() < sleeps->times;
+  if (early && sleeps->watched != nullptr &&
+      __atomic_load_n(&sleeps->watched->state, __ATOMIC_ACQUIRE) != GRCORE_WAIT_NODE_QUEUED) {
+    sleeps->unqueued++;
+  }
+  sleeps->count++;
+  return early ? sleeps->answer : 0;
+}
+
+struct SleepScope {
+  explicit SleepScope(Sleeps & s) {
+    sleeps = &s;
+    __atomic_store_n(&grcore_cond_test_hook, &sleep_hook, __ATOMIC_RELEASE);
+  }
+  ~SleepScope() {
+    __atomic_store_n(&grcore_cond_test_hook, static_cast<GRCORE_CondHook>(nullptr), __ATOMIC_RELEASE);
+    sleeps = nullptr;
+  }
+};
+
+/* Waits (bounded) until the hook has given all its early answers. */
+bool answered(const Sleeps & s) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (s.count.load() < s.times) {
+    if (std::chrono::steady_clock::now() > until) {
+      return false;
+    }
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+constexpr uint64_t kMs = 1000000;
+
+} // namespace
+
+TEST(Wait, AnEarlyEndOfTheSleepNeitherEndsTheWaitNorLosesItsPlace) {
+  World w;
+  GRCORE_Context * older = make(w, kAll);
+  GRCORE_Context * younger = make(w, kAll);
+  GRCORE_WaitOutcome first = GRCORE_WAIT_REQUEST;
+  GRCORE_WaitOutcome second = GRCORE_WAIT_REQUEST;
+  Sleeps early{ETIMEDOUT, 50};
+  early.watched = &older->wait_node;
+  SleepScope scope(early);
+  Agent a(older, [&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 60000 * kMs, &first), GRCORE_OK);
+    return GRCORE_STEP_FINISHED;
+  });
+  ASSERT_TRUE(answered(early));
+  EXPECT_EQ(grcore_region_waiters(w.r, 0), 1u) << "fifty timeouts too early, and still queued";
+  EXPECT_EQ(early.unqueued.load(), 0);
+  Agent b(younger, [&](GRCORE_Context * ctx) {
+    EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 60000 * kMs, &second), GRCORE_OK);
+    return GRCORE_STEP_FINISHED;
+  });
+  ASSERT_TRUE(queued(w, 0, 2));
+  size_t woken = 0;
+  EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 1u);
+  a.join();
+  EXPECT_EQ(first, GRCORE_WAIT_OK) << "the older waiter is woken first";
+  EXPECT_EQ(grcore_region_waiters(w.r, 0), 1u);
+  EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &woken), GRCORE_OK);
+  EXPECT_EQ(woken, 1u);
+  b.join();
+  EXPECT_EQ(second, GRCORE_WAIT_OK);
+  ASSERT_EQ(grcore_context_destroy(older), GRCORE_OK);
+  ASSERT_EQ(grcore_context_destroy(younger), GRCORE_OK);
+}
+
+TEST(Wait, ATimeoutIsAnsweredOnlyAtItsDeadlineHoweverTheSleepEnds) {
+  // The sleep is said to have timed out, or to have failed, every time.
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(c, &port), GRCORE_OK);
+  for (int answer : {ETIMEDOUT, EINVAL}) {
+    Sleeps ends{answer, answer == EINVAL ? INT32_MAX : 50};
+    SleepScope scope(ends);
+    GRCORE_WaitOutcome out = GRCORE_WAIT_REQUEST;
+    GRCORE_WaitOutcome again = GRCORE_WAIT_REQUEST;
+    bool woken = true;
+    Fn fn{[&](GRCORE_Context * ctx) {
+      auto start = std::chrono::steady_clock::now();
+      EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 60 * kMs, &out), GRCORE_OK);
+      EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(60)) << answer;
+      EXPECT_EQ(grcore_region_waiters(w.r, 0), 0u);
+      start = std::chrono::steady_clock::now();
+      EXPECT_EQ(grcore_context_wait(ctx, 60 * kMs, &woken), GRCORE_OK);
+      EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(60)) << answer;
+      // A wait continued after a request is a wait like any other.
+      EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+      EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 60000 * kMs, &again), GRCORE_OK);
+      EXPECT_EQ(again, GRCORE_WAIT_REQUEST);
+      EXPECT_EQ(grcore_context_clear_request(ctx, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+      start = std::chrono::steady_clock::now();
+      EXPECT_EQ(grcore_wait_continue(ctx, 60 * kMs, &again), GRCORE_OK);
+      EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(60)) << answer;
+      return GRCORE_STEP_FINISHED;
+    }};
+    GRCORE_Outcome o;
+    ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
+    EXPECT_EQ(out, GRCORE_WAIT_TIMED_OUT) << answer;
+    EXPECT_FALSE(woken) << answer;
+    EXPECT_EQ(again, GRCORE_WAIT_TIMED_OUT) << answer;
+    EXPECT_GT(ends.count.load(), 0);
+    if (answer == EINVAL) {
+      // 180 ms of waiting in sleeps of ten, not a spin.
+      EXPECT_LE(ends.count.load(), 30) << "a failing sleep must not spin";
+    }
+  }
+  grcore_port_release(port);
+  ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
+}
+
+TEST(Wait, ANotifyAndAPostEndWaitsWhoseSleepEndsEarlyOrFails) {
+  World w;
+  GRCORE_Context * c = make(w, kAll);
+  GRCORE_Port * port = nullptr;
+  ASSERT_EQ(grcore_context_port(c, &port), GRCORE_OK);
+  for (int answer : {ETIMEDOUT, EINVAL}) {
+    Sleeps ends{answer, 5};
+    SleepScope scope(ends);
+    GRCORE_WaitOutcome out = GRCORE_WAIT_REQUEST;
+    bool woken = false;
+    for (bool on_word : {true, false}) {
+      ends.count = 0;
+      Agent a(c, [&](GRCORE_Context * ctx) {
+        // With no limit of its own too: a failing wait must not spin there.
+        if (on_word) {
+          EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, GRCORE_UNLIMITED, &out), GRCORE_OK);
+        } else {
+          EXPECT_EQ(grcore_context_wait(ctx, 60000 * kMs, &woken), GRCORE_OK);
+          EXPECT_EQ(grcore_context_clear_request(ctx, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+        }
+        return GRCORE_STEP_FINISHED;
+      });
+      EXPECT_TRUE(answered(ends));
+      if (on_word) {
+        size_t n = 0;
+        EXPECT_EQ(grcore_region_notify(w.r, 0, 1, &n), GRCORE_OK);
+        EXPECT_EQ(n, 1u) << answer;
+      } else {
+        EXPECT_EQ(grcore_port_post(port, GRCORE_REQUEST_INTERRUPT), GRCORE_OK);
+      }
+      a.join();
+    }
+    EXPECT_EQ(out, GRCORE_WAIT_OK) << answer;
+    EXPECT_TRUE(woken) << answer;
+  }
+  grcore_port_release(port);
   ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);
 }
 

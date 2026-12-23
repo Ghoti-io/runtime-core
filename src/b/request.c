@@ -29,10 +29,6 @@
  * and so that a context waiting on the condition variable cannot miss a wake.
  */
 
-/* pthread_condattr_setclock and CLOCK_MONOTONIC are POSIX, and -std=c17 hides
- * them (see cond_clock_internal.h for the clock a timeout is measured on). */
-#define _POSIX_C_SOURCE 200809L
-
 #include <ghoti.io/runtime-core/macros.h>
 
 #include "cond_clock_internal.h"
@@ -40,11 +36,9 @@
 #include "group_internal.h"
 #include "wait_internal.h"
 
-#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
-#include <time.h>
 
 #define WORD_BIT(kind) (UINT64_C(1) << (kind))
 #define OVERFLOW_SIGNAL WORD_BIT(63)
@@ -339,19 +333,18 @@ GRCORE_WaitNode * grcore_port_wait_take(GRCORE_Port * port) {
 
 void grcore_port_wait_node(GRCORE_Port * port, const GRCORE_Context * context,
     const GRCORE_WaitNode * node, uint64_t timeout_ns) {
-  struct timespec deadline = {0, 0};
-  if (timeout_ns != UINT64_MAX) {
-    grcore_cond_deadline(&deadline, timeout_ns);
-  }
+  uint64_t deadline = grcore_deadline(timeout_ns);
+  uint64_t left;
   pthread_mutex_lock(&port->mutex);
   while (__atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) == 0 &&
-      __atomic_load_n(&node->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_QUEUED) {
+      __atomic_load_n(&node->state, __ATOMIC_ACQUIRE) == GRCORE_WAIT_NODE_QUEUED &&
+      (left = grcore_deadline_left(deadline)) != 0) {
+    /* However the sleep ends, only the deadline above ends the wait as timed
+     * out, and until it does the node keeps its place in the queue: a wait
+     * that gave the place up early would lose a notify sent before the engine
+     * could wait again. */
     grcore_wait_point(GRCORE_WAIT_POINT_SLEEP, node);
-    if (timeout_ns == UINT64_MAX) {
-      pthread_cond_wait(&port->cond, &port->mutex);
-    } else if (pthread_cond_timedwait(&port->cond, &port->mutex, &deadline) != 0) {
-      break; /* a timeout, and any other error as one, as grcore_port_wait */
-    }
+    grcore_cond_sleep(&port->cond, &port->mutex, left);
   }
   pthread_mutex_unlock(&port->mutex);
   grcore_wait_point(GRCORE_WAIT_POINT_LEFT, node);
@@ -574,19 +567,12 @@ void grcore_context_clear_edge_requests(
 
 bool grcore_port_wait(
     GRCORE_Port * port, const GRCORE_Context * context, uint64_t timeout_ns) {
-  struct timespec deadline = {0, 0};
-  if (timeout_ns != UINT64_MAX) {
-    grcore_cond_deadline(&deadline, timeout_ns);
-  }
+  uint64_t deadline = grcore_deadline(timeout_ns);
+  uint64_t left;
   pthread_mutex_lock(&port->mutex);
-  while (__atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) == 0) {
-    if (timeout_ns == UINT64_MAX) {
-      pthread_cond_wait(&port->cond, &port->mutex);
-    } else if (pthread_cond_timedwait(&port->cond, &port->mutex, &deadline) != 0) {
-      /* A timeout, and any other error as one: going round again on a hard
-       * error (a deadline the call refuses) would spin until a request came. */
-      break;
-    }
+  while (__atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) == 0 &&
+      (left = grcore_deadline_left(deadline)) != 0) {
+    grcore_cond_sleep(&port->cond, &port->mutex, left);
   }
   bool woken =
       __atomic_load_n(&context->request_word, __ATOMIC_ACQUIRE) != 0;

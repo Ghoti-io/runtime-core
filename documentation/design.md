@@ -303,17 +303,31 @@ sleeps on that same condition variable, and a post sets its bit under the same
 mutex, so a wake cannot be missed. The group refuses to be destroyed while a
 port is live. The mutex is the reason this library now links `-pthread`.
 
-**The clock a timeout is measured on.** A timed wait is
-`pthread_cond_timedwait`, which takes an absolute time on the clock the
-condition variable was made with. On POSIX that is `CLOCK_MONOTONIC`, so a
-timeout does not move when the wall clock does. winpthreads (MinGW) accepts
-only `CLOCK_REALTIME` for a condition and answers `EINVAL` for
-`CLOCK_MONOTONIC`; port creation used to read that as out of memory and so
-failed outright. On Windows the condition and its deadline are therefore both
-on `CLOCK_REALTIME` (`src/b/cond_clock_internal.h` is the one place the choice
-is made), and a timeout that is pending when the system clock is stepped is
-shortened or lengthened by the step. The profiler's timer thread is the other
-user and has the same property.
+**The clock a timeout is measured on.** A timeout is a length of time on the
+monotonic clock, on every platform. `src/b/cond_clock_internal.h` is the one
+place it is measured. A wait takes its deadline once, then loops: it tests its
+condition, tests the deadline, and sleeps. Only the deadline test ends a wait as
+timed out. A condition wait that comes back early, for whatever reason, sends
+the loop round again.
+
+The sleep under the loop is the platform's part. On POSIX the condition is made
+on `CLOCK_MONOTONIC` and `pthread_cond_timedwait` takes a time on it.
+winpthreads (MinGW) accepts only `CLOCK_REALTIME` for a condition and answers
+`EINVAL` for `CLOCK_MONOTONIC`, so an absolute deadline there would move with
+the system clock. It has `pthread_cond_timedwait_relative_np`, which takes a
+length and reads no clock, and that is the sleep on Windows. If the condition
+wait fails outright, the sleep lets the mutex go for ten milliseconds and
+returns, so the loop neither spins nor gives up early, and a signal missed
+meanwhile is seen by the next test of the condition.
+
+Before, a Windows deadline was on the system clock, and any end of the
+condition wait but a signal was taken as the timeout. For a wait on a region's
+word (part 14) that is worse than a wrong length: by the time the caller hears
+"timed out" the waiter has left the queue, so a notify sent before it can wait
+again wakes nobody. The recheck therefore happens while the waiter is still
+queued. A test hook answers for the condition wait (`grcore_cond_test_hook`), so
+that early and failed sleeps can be forced. The profiler's timer thread uses the
+same loop.
 
 **Rejected: a mutex or a condition variable on the poll.** The poll runs at
 every loop back-edge and function entry. A lock there would cost on a path

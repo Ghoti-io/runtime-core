@@ -30,8 +30,7 @@
  * pointers to equal strings).
  */
 
-/* pthread_condattr_setclock and CLOCK_MONOTONIC are POSIX, and -std=c17 hides
- * them (see cond_clock_internal.h for the clock a timeout is measured on). */
+/* sigfillset and pthread_sigmask are POSIX, and -std=c17 hides them. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <ghoti.io/runtime-core/macros.h>
@@ -42,13 +41,11 @@
 #include "cond_clock_internal.h"
 #include "context_internal.h"
 
-#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include <time.h>
 
 typedef struct Entry {
   const char * file; ///< The pointer first seen; it outlives the context's use.
@@ -195,18 +192,10 @@ static void * timer_main(void * arg) {
   Timer * t = arg;
   pthread_mutex_lock(&t->mutex);
   while (!t->stop) {
-    struct timespec deadline;
-    grcore_cond_deadline(&deadline, t->interval_us * UINT64_C(1000));
-    int rc = 0;
-    while (!t->stop && rc != ETIMEDOUT) {
-      rc = pthread_cond_timedwait(&t->cond, &t->mutex, &deadline);
-      if (rc != 0 && rc != ETIMEDOUT) {
-        /* A hard error (EINVAL, ...) would spin here, and the destructor's
-         * join would wait on a thread that never looks at `stop` again. The
-         * timer ends; the profiler keeps working with posts from the host. */
-        pthread_mutex_unlock(&t->mutex);
-        return NULL;
-      }
+    uint64_t deadline = grcore_deadline(t->interval_us * UINT64_C(1000));
+    uint64_t left;
+    while (!t->stop && (left = grcore_deadline_left(deadline)) != 0) {
+      grcore_cond_sleep(&t->cond, &t->mutex, left);
     }
     if (t->stop) {
       break;
