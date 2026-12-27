@@ -67,7 +67,8 @@ TEST(Shared, CopyHasMemmovesResultInBothDirectionsAtEveryWidth) {
 
 TEST(Shared, FillWritesTheLowBytesOfTheValueIntoEachElement) {
   for (size_t element : {1u, 2u, 4u, 8u}) {
-    std::vector<uint64_t> buf(4, 0);
+    // One element past the three filled, of the widest too.
+    std::vector<uint64_t> buf(5, 0);
     auto * b = reinterpret_cast<unsigned char *>(buf.data());
     const uint64_t value = UINT64_C(0x1122334455667788);
     ASSERT_EQ(grcore_shared_fill(b + element, value, 3, element), GRCORE_OK);
