@@ -51,6 +51,10 @@ extern "C" {
 #define GRCORE_ALIGN8 _Alignas(8)
 #endif
 
+/* The same promise for a word reached through a pointer: the type says it, or clang takes a
+ * `uint64_t *` on 32-bit x86 for 4-aligned and refuses the atomic through it. */
+typedef uint64_t __attribute__((__aligned__(8))) GRCORE_AtomicWord64;
+
 /** @brief What is charged: bytes in use, the high-water mark, live blocks. */
 typedef struct GRCORE_Meter {
   GRCORE_ALIGN8 uint64_t in_use; ///< Bytes of payload currently held.
@@ -75,7 +79,7 @@ typedef struct GRCORE_Counting {
   GRCORE_ALIGN8 uint64_t limit;          ///< UINT64_MAX means no limit.
   GRCORE_ALIGN8 uint64_t reserve;        ///< Bytes allowed past the limit.
   GRCORE_ALIGN8 uint64_t refusals;       ///< Allocations refused for being past the reserve.
-  uint64_t * request_word; ///< The context's request word, or NULL.
+  GRCORE_AtomicWord64 * request_word; ///< The context's request word, or NULL.
 } GRCORE_Counting;
 
 /** @brief Zeroes a meter. */
