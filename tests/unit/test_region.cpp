@@ -582,6 +582,8 @@ struct Rounds {
 };
 
 constexpr uint32_t kLitmusRounds = 200000;
+/* How many times the order test runs those rounds, each with new threads. */
+constexpr int kEpisodes = 128;
 
 /* Whether this machine, in this harness, lets two relaxed stores be passed by
  * the loads after them: what the test below must be able to see. */
@@ -621,39 +623,45 @@ TEST(Region, GrowthIsInOneOrderWithTheSharedAtomics) {
   // No weaker order planted in region.c fails here on x86-64, where the grow's
   // locked instructions order it anyway. On arm64 the defect this sees is a
   // relaxed load in grcore_region_length_seq_cst.
+  // How often the reordering shows depends on where the two threads land, so
+  // the rounds are split into episodes, each with a thread of its own. On a
+  // 4-core arm64 host one episode sees the relaxed load about one time in six.
   Group g;
   std::vector<uint64_t> memory(kLitmusRounds / 8 + 1);
-  GRCORE_Region * grown = nullptr;
   GRCORE_Region * words = nullptr;
-  ASSERT_EQ(grcore_region_create_external(g.g, memory.data(), 0, kLitmusRounds,
-                nullptr, nullptr, &grown), GRCORE_OK);
   ASSERT_EQ(grcore_region_create(g.g, 4, 4, &words), GRCORE_OK);
   auto * x = static_cast<uint32_t *>(grcore_region_data(words));
-  uint32_t saw_x = 0;
-  size_t saw_length = 0;
   uint32_t both_old = 0;
   uint32_t wrong = 0;
-  Rounds rounds;
-  rounds.run(
-      kLitmusRounds,
-      [&](uint32_t i) {
-        wrong += grcore_region_grow(grown, i) != GRCORE_OK;
-        saw_x = grcore_shared_atomic_load_u32(x);
-      },
-      [&](uint32_t i) {
-        grcore_shared_atomic_store_u32(x, i);
-        saw_length = grcore_region_length_seq_cst(grown);
-      },
-      [&](uint32_t i) {
-        wrong += saw_x + 1 < i || saw_x > i || saw_length + 1 < i || saw_length > i;
-        both_old += saw_x != i && saw_length != i;
-        return true;
-      });
+  for (int episode = 0; episode < kEpisodes && both_old == 0 && wrong == 0; episode++) {
+    GRCORE_Region * grown = nullptr;
+    ASSERT_EQ(grcore_region_create_external(g.g, memory.data(), 0, kLitmusRounds,
+                  nullptr, nullptr, &grown), GRCORE_OK);
+    grcore_shared_atomic_store_u32(x, 0);
+    uint32_t saw_x = 0;
+    size_t saw_length = 0;
+    Rounds rounds;
+    rounds.run(
+        kLitmusRounds,
+        [&](uint32_t i) {
+          wrong += grcore_region_grow(grown, i) != GRCORE_OK;
+          saw_x = grcore_shared_atomic_load_u32(x);
+        },
+        [&](uint32_t i) {
+          grcore_shared_atomic_store_u32(x, i);
+          saw_length = grcore_region_length_seq_cst(grown);
+        },
+        [&](uint32_t i) {
+          wrong += saw_x + 1 < i || saw_x > i || saw_length + 1 < i || saw_length > i;
+          both_old += saw_x != i && saw_length != i;
+          return true;
+        });
+    EXPECT_EQ(grcore_region_length_seq_cst(grown), kLitmusRounds);
+    grcore_region_release(grown);
+  }
   EXPECT_EQ(both_old, 0u);
   EXPECT_EQ(wrong, 0u);
-  EXPECT_EQ(grcore_region_length_seq_cst(grown), kLitmusRounds);
   EXPECT_EQ(grcore_region_length_seq_cst(nullptr), 0u);
-  grcore_region_release(grown);
   grcore_region_release(words);
   if (!HasFailure() && !shows_store_buffering()) {
     GTEST_SKIP() << "this machine never reordered an unordered store and load, "
