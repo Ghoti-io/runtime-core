@@ -1058,12 +1058,19 @@ namespace {
 
 /* A deterministic guest that waits, times out, and resolves an asynchronous
  * wait it notifies itself; it returns what each call answered. */
+/**
+ * The timeout the recording waits out. A replay must answer from the log, so it
+ * takes less than this; long enough that a replay's own cost, under Valgrind
+ * too, is nowhere near it.
+ */
+constexpr uint64_t kDeterministicTimeoutNs = 500000000;
+
 std::vector<uint64_t> deterministic_guest(World & w, GRCORE_Context * ctx, bool vary) {
   std::vector<uint64_t> seen;
   GRCORE_WaitOutcome out;
   EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 1, GRCORE_UNLIMITED, &out), GRCORE_OK);
   seen.push_back(out); // not equal
-  EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, 5000000, &out), GRCORE_OK);
+  EXPECT_EQ(grcore_wait(ctx, w.r, 0, 4, 0, kDeterministicTimeoutNs, &out), GRCORE_OK);
   seen.push_back(out); // timed out
   uint64_t tok = 0;
   EXPECT_EQ(grcore_wait_async(ctx, w.r, 8, 4, 0, GRCORE_REQUEST_INTERRUPT, &out, &tok), GRCORE_OK);
@@ -1133,7 +1140,7 @@ TEST(Wait, ADeterministicContextsWaitsReplayWithoutBlocking) {
     GRCORE_Outcome o;
     ASSERT_EQ(grcore_run(c, fn_entry, &fn, &o), GRCORE_OK);
     EXPECT_EQ(replayed, recorded);
-    EXPECT_LT(took, std::chrono::milliseconds(5)) << "the timeout was not waited out again";
+    EXPECT_LT(took, std::chrono::nanoseconds(kDeterministicTimeoutNs)) << "the timeout was not waited out again";
     EXPECT_EQ(grcore_region_waiters(w.r, 8), 0u) << "nothing queued in a replay";
     EXPECT_EQ(grcore_replay_finish(c), GRCORE_OK);
     ASSERT_EQ(grcore_context_destroy(c), GRCORE_OK);

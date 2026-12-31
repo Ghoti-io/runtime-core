@@ -238,7 +238,9 @@ TEST_GATES ?= check-symbols check-aliasing check-stamps check-fp-contract check-
 	check-direction check-edges check-gates check-version check-wiring check-hook check-tls \
 	check-dlopen check-planted examples check-sanitizer-build fuzz-replay
 
-VALGRIND_FLAGS := --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1 --suppressions=tests/valgrind.supp
+# --fair-sched=try: Valgrind runs one thread at a time, and without it a thread that spins (to race a timeout) can
+# keep the others from running at all.
+VALGRIND_FLAGS := --fair-sched=try --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1 --suppressions=tests/valgrind.supp
 
 TEST_HELPER_SRC := $(wildcard tests/test_helpers.cpp)
 TEST_HELPER_OBJ := $(patsubst tests/%.cpp,$(OBJ_DIR)/tests/%.o,$(TEST_HELPER_SRC))
