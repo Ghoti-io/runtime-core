@@ -29,7 +29,8 @@
  * named. The holder keeps a ::GRCORE_Persistent token, which names the entry
  * and nothing else. A live entry is a precise root of its context: the
  * collector reaches its word through ::grcore_context_enumerate_roots, after
- * the root sources, and may rewrite it (a moving collector), so a later
+ * the root sources, or through ::grcore_context_enumerate_persistent for a
+ * collector that walks the sources itself, and may rewrite it (a moving collector), so a later
  * ::grcore_persistent_get returns the new word.
  *
  * **Tokens.** A token carries the entry's index and a generation drawn from a
@@ -184,6 +185,22 @@ GRCORE_API GRCORE_Result grcore_context_set_persistent_limit(
 /** @brief The context's limit; ::GRCORE_PERSISTENT_LIMIT_DEFAULT for NULL. */
 GRCORE_API uint32_t grcore_context_persistent_limit(
     const GRCORE_Context * context);
+
+/**
+ * @brief Visits, through `visitor->slot`, every live entry, with its codec as
+ *   the root codec; the codec is NULL again on return.
+ *
+ * For a collector that walks the root sources one at a time (to decode each
+ * by its source's codec) and therefore does not call
+ * ::grcore_context_enumerate_roots: it calls this after the sources, or the
+ * values only a persistent handle holds are freed. A visitor with no `slot`
+ * callback is given nothing.
+ *
+ * @return ::GRCORE_OK; ::GRCORE_ERR_INVALID for a NULL argument or a
+ *   non-owner.
+ */
+GRCORE_API GRCORE_Result grcore_context_enumerate_persistent(
+    GRCORE_Context * context, const GRCORE_RootVisitor * visitor);
 
 /**
  * @brief Visits, through `visitor->slot`, each live entry created or set

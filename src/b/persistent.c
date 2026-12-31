@@ -292,6 +292,15 @@ void grcore_persistent_enumerate(
   context->root_codec = NULL;
 }
 
+GRCORE_Result grcore_context_enumerate_persistent(
+    GRCORE_Context * context, const GRCORE_RootVisitor * visitor) {
+  if (!usable(context) || visitor == NULL) {
+    return GRCORE_ERR_INVALID;
+  }
+  grcore_persistent_enumerate(context, visitor);
+  return GRCORE_OK;
+}
+
 GRCORE_Result grcore_context_enumerate_young_persistent(
     GRCORE_Context * context, const GRCORE_RootVisitor * visitor) {
   if (!usable(context) || visitor == NULL) {

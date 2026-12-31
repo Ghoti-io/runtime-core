@@ -351,3 +351,35 @@ int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+TEST(Persistent, EveryLiveEntryCanBeEnumeratedWithoutTheRootSources) {
+  GRCORE_Group * g = nullptr;
+  ASSERT_EQ(grcore_group_create(nullptr, nullptr, &g), GRCORE_OK);
+  GRCORE_Context * c = nullptr;
+  ASSERT_EQ(grcore_context_create(g, nullptr, &c), GRCORE_OK);
+  GRCORE_Persistent kept, gone, revoked;
+  ASSERT_EQ(grcore_persistent_create(c, &kCodec, 5, &kept), GRCORE_OK);
+  ASSERT_EQ(grcore_persistent_create(c, nullptr, 9, &gone), GRCORE_OK);
+  ASSERT_EQ(grcore_persistent_create(c, nullptr, 13, &revoked), GRCORE_OK);
+  ASSERT_EQ(grcore_persistent_release(c, gone), GRCORE_OK);
+  ASSERT_EQ(grcore_persistent_revoke(c, revoked), GRCORE_OK);
+  ASSERT_EQ(grcore_persistent_age(c), GRCORE_OK) << "an old entry is still enumerated";
+  Seen seen;
+  seen.ctx = c;
+  seen.rewrite_add = 4;
+  GRCORE_RootVisitor v = visitor_for(&seen);
+  ASSERT_EQ(grcore_context_enumerate_persistent(c, &v), GRCORE_OK);
+  EXPECT_EQ(seen.words, std::vector<uint64_t>({5}));
+  ASSERT_EQ(seen.codecs.size(), 1u);
+  EXPECT_EQ(seen.codecs[0], &kCodec);
+  EXPECT_EQ(grcore_context_root_codec(c), nullptr) << "back to none";
+  uint64_t word = 0;
+  ASSERT_EQ(grcore_persistent_get(c, kept, &word), GRCORE_OK);
+  EXPECT_EQ(word, 9u) << "the visitor's rewrite is kept";
+  EXPECT_EQ(grcore_context_enumerate_persistent(nullptr, &v), GRCORE_ERR_INVALID);
+  EXPECT_EQ(grcore_context_enumerate_persistent(c, nullptr), GRCORE_ERR_INVALID);
+  GRCORE_RootVisitor none = {nullptr, nullptr, nullptr};
+  EXPECT_EQ(grcore_context_enumerate_persistent(c, &none), GRCORE_OK);
+  grcore_context_destroy(c);
+  EXPECT_EQ(grcore_group_destroy(g), GRCORE_OK);
+}

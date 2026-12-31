@@ -455,7 +455,9 @@ heap past a callback through the context's persistent-handle table
 (`b/persistent.h`), one table per context, never through an engine's private
 one. A live entry is a precise root, enumerated after the root sources, in
 the codec its creator named, because one context may run engines with
-different value words. Tokens carry a generation from a counter that only
+different value words. A collector that walks the sources itself, to decode
+each by its source's codec, asks for the entries after them
+(`grcore_context_enumerate_persistent`). Tokens carry a generation from a counter that only
 goes up, so a released token stays stale after its slot is reused. The host
 may revoke entries. A revoked one keeps its slot as a tombstone until the
 holder releases it, so the holder can tell "revoked" from "released". The
