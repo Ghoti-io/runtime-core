@@ -612,6 +612,37 @@ bool shows_store_buffering() {
   return seen;
 }
 
+/* Whether this platform breaks its own guarantee: two sequentially consistent
+ * stores, each passed by the load after it. Hardware does not; user-mode
+ * emulation of a weakly ordered target on a strongly ordered one can. */
+bool breaks_sequential_consistency() {
+  alignas(64) static std::atomic<uint32_t> x;
+  alignas(64) static std::atomic<uint32_t> y;
+  uint32_t saw_x = 0;
+  uint32_t saw_y = 0;
+  bool seen = false;
+  for (int episode = 0; episode < kEpisodes && !seen; episode++) {
+    x = 0;
+    y = 0;
+    Rounds rounds;
+    rounds.run(
+        kLitmusRounds,
+        [&](uint32_t i) {
+          y.store(i);
+          saw_x = x.load();
+        },
+        [&](uint32_t i) {
+          x.store(i);
+          saw_y = y.load();
+        },
+        [&](uint32_t i) {
+          seen = saw_x != i && saw_y != i;
+          return !seen;
+        });
+  }
+  return seen;
+}
+
 } // namespace
 
 TEST(Region, GrowthIsInOneOrderWithTheSharedAtomics) {
@@ -658,6 +689,12 @@ TEST(Region, GrowthIsInOneOrderWithTheSharedAtomics) {
         });
     EXPECT_EQ(grcore_region_length_seq_cst(grown), kLitmusRounds);
     grcore_region_release(grown);
+  }
+  if (both_old != 0 && wrong == 0 && breaks_sequential_consistency()) {
+    grcore_region_release(words);
+    GTEST_SKIP() << "this platform does not keep its own sequentially "
+                    "consistent store ahead of the load after it, so the rounds "
+                    "cannot judge the library's";
   }
   EXPECT_EQ(both_old, 0u);
   EXPECT_EQ(wrong, 0u);
