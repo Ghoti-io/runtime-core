@@ -174,6 +174,11 @@ CXXFLAGS += -DGRCORE_STATIC
 endif
 LIB_CFLAGS := $(CFLAGS) -fvisibility=hidden -DGRCORE_BUILD $(EXTRA_CFLAGS)
 LDFLAGS := -L /usr/lib -lstdc++ -lm -pthread $(EXTRA_LDFLAGS)
+# 8-byte atomics a target has no instruction for (32-bit PowerPC) live in
+# libatomic, which GCC 16 links by itself and older compilers do not. It is
+# named after the library's objects, so it is repeated with CORELIBRARY below.
+ATOMIC_LIBS := $(shell echo 'long long v; int main(void) { return (int)__atomic_load_n(&v, 5); }' | $(CC) -x c - -o /dev/null 2>/dev/null || echo -latomic)
+LDFLAGS += $(ATOMIC_LIBS)
 ifdef PREFIX
 LDFLAGS += -Wl,-rpath,$(LIB_INSTALL_PATH)/$(SUITE)
 ifeq ($(OS_NAME), Windows)
@@ -250,7 +255,7 @@ TEST_HELPER_OBJ := $(patsubst tests/%.cpp,$(OBJ_DIR)/tests/%.o,$(TEST_HELPER_SRC
 # dropped. The archive is a normal prerequisite of every test, so a clean
 # tree builds it; the .so is order-only because check-symbols wants it and
 # the tests do not link it.
-CORELIBRARY := -Wl,--whole-archive $(APP_DIR)/$(STATIC_TARGET) -Wl,--no-whole-archive $(CUTIL_LIBS)
+CORELIBRARY := -Wl,--whole-archive $(APP_DIR)/$(STATIC_TARGET) -Wl,--no-whole-archive $(CUTIL_LIBS) $(ATOMIC_LIBS)
 
 # Empty. color wraps __mingw_fprintf for a test helper of its own; this
 # library has no such helper, and a --wrap with no __wrap_ definition is an
@@ -735,7 +740,7 @@ ASAN_DEPFILES := $(ASAN_LIBOBJECTS:.o=.d) \
     $(foreach pair,$(TEST_PAIRS),$(ASAN_OBJ_DIR)/tests/$(basename $(notdir $(word 1,$(subst |, ,$(pair))))).d)
 -include $(ASAN_DEPFILES)
 ASAN_ARCHIVE := $(ASAN_APP_DIR)/$(STATIC_TARGET)
-ASAN_CORELIBRARY := -Wl,--whole-archive $(ASAN_ARCHIVE) -Wl,--no-whole-archive $(CUTIL_LIBS)
+ASAN_CORELIBRARY := -Wl,--whole-archive $(ASAN_ARCHIVE) -Wl,--no-whole-archive $(CUTIL_LIBS) $(ATOMIC_LIBS)
 ASAN_CFLAGS := $(CFLAGS) $(ASAN_UBSAN_FLAGS) -DGRCORE_BUILD
 ASAN_CXXFLAGS := $(CXXFLAGS) $(ASAN_UBSAN_FLAGS)
 ASAN_LDFLAGS := $(LDFLAGS) $(ASAN_UBSAN_FLAGS)
@@ -814,7 +819,7 @@ TSAN_DEPFILES := $(TSAN_LIBOBJECTS:.o=.d) \
     $(foreach pair,$(TEST_PAIRS),$(TSAN_OBJ_DIR)/tests/$(basename $(notdir $(word 1,$(subst |, ,$(pair))))).d)
 -include $(TSAN_DEPFILES)
 TSAN_ARCHIVE := $(TSAN_APP_DIR)/$(STATIC_TARGET)
-TSAN_CORELIBRARY := -Wl,--whole-archive $(TSAN_ARCHIVE) -Wl,--no-whole-archive $(CUTIL_LIBS)
+TSAN_CORELIBRARY := -Wl,--whole-archive $(TSAN_ARCHIVE) -Wl,--no-whole-archive $(CUTIL_LIBS) $(ATOMIC_LIBS)
 TSAN_CFLAGS := $(CFLAGS) $(TSAN_FLAGS) -DGRCORE_BUILD
 TSAN_CXXFLAGS := $(CXXFLAGS) $(TSAN_FLAGS)
 TSAN_LDFLAGS := $(LDFLAGS) $(TSAN_FLAGS)

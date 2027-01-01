@@ -170,6 +170,13 @@ TEST(EngineSize, EachTrailingMemberIsReadOnlyWhereTheSizeReachesItsEnd) {
     d.size = cut.size;
     RunWorld w;
     GRCORE_EngineId id = 0;
+    // Where the struct is aligned wider than a pointer (a 32-bit target with
+    // 8-aligned uint64_t), no header's sizeof ends between the two members.
+    if (cut.size % alignof(GRCORE_EngineDescriptor) != 0) {
+      EXPECT_EQ(grcore_engine_register(w.ctx, &d, &id), GRCORE_ERR_INVALID)
+          << "size " << cut.size;
+      continue;
+    }
     ASSERT_EQ(grcore_engine_register(w.ctx, &d, &id), GRCORE_OK)
         << "size " << cut.size;
     drive(w, id);
