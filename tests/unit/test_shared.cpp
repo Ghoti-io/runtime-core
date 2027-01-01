@@ -72,9 +72,20 @@ TEST(Shared, FillWritesTheLowBytesOfTheValueIntoEachElement) {
     auto * b = reinterpret_cast<unsigned char *>(buf.data());
     const uint64_t value = UINT64_C(0x1122334455667788);
     ASSERT_EQ(grcore_shared_fill(b + element, value, 3, element), GRCORE_OK);
+    // An element holds the value's low bytes as an integer of its width, in the
+    // host's byte order.
+    unsigned char stored[8] = {0};
+    const uint8_t v1 = static_cast<uint8_t>(value);
+    const uint16_t v2 = static_cast<uint16_t>(value);
+    const uint32_t v4 = static_cast<uint32_t>(value);
+    const void * low = element == 1 ? static_cast<const void *>(&v1)
+        : element == 2              ? static_cast<const void *>(&v2)
+        : element == 4              ? static_cast<const void *>(&v4)
+                                    : static_cast<const void *>(&value);
+    std::memcpy(stored, low, element);
     for (size_t i = 0; i < 4 * element + element; i++) {
       bool inside = i >= element && i < 4 * element;
-      unsigned char want = inside ? static_cast<unsigned char>(value >> (8 * (i % element))) : 0;
+      unsigned char want = inside ? stored[i % element] : 0;
       EXPECT_EQ(b[i], want) << "element " << element << " byte " << i;
     }
   }

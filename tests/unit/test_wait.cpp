@@ -163,6 +163,11 @@ TEST(Wait, NotEqualAndTimedOutLeaveNothingQueued) {
   World w;
   GRCORE_Context * c = make(w, kAll);
   w.store(8, 5);
+  // The 8-byte word whose first half is 5 and second is 1, whatever the host's
+  // byte order.
+  const uint32_t halves[2] = {5, 1};
+  uint64_t both = 0;
+  std::memcpy(&both, halves, sizeof both);
   GRCORE_WaitOutcome a = GRCORE_WAIT_OK;
   GRCORE_WaitOutcome b = GRCORE_WAIT_OK;
   GRCORE_WaitOutcome c64 = GRCORE_WAIT_OK;
@@ -175,10 +180,10 @@ TEST(Wait, NotEqualAndTimedOutLeaveNothingQueued) {
         << "a 4-byte wait compares the low 32 bits";
     took = std::chrono::steady_clock::now() - start;
     // An 8-byte word: offset 8 holds 5 and offset 12 holds 0.
-    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 8, 5 | (UINT64_C(1) << 32), 0, &c64), GRCORE_OK);
+    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 8, both, 0, &c64), GRCORE_OK);
     // And with offset 12 holding 1, the whole word is equal.
     w.store(12, 1);
-    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 8, 5 | (UINT64_C(1) << 32), 0, &d64), GRCORE_OK);
+    EXPECT_EQ(grcore_wait(ctx, w.r, 8, 8, both, 0, &d64), GRCORE_OK);
     return GRCORE_STEP_FINISHED;
   }};
   GRCORE_Outcome o;

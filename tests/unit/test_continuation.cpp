@@ -465,10 +465,13 @@ TEST(Continuation, ARecordRoundTripsThroughASnapshotWithItsValuesSettledLater) {
   size_t size = 0;
   ASSERT_EQ(grcore_snapshot_blob(snap.s, "runtime-core.guest", &blob, &size), GRCORE_OK);
   const auto * bytes = static_cast<const unsigned char *>(blob);
+  // A snapshot is little-endian on every host.
   auto has = [&](uint64_t w) {
     for (size_t i = 0; i + 8 <= size; i++) {
-      uint64_t x;
-      std::memcpy(&x, bytes + i, 8);
+      uint64_t x = 0;
+      for (size_t k = 0; k < 8; k++) {
+        x |= static_cast<uint64_t>(bytes[i + k]) << (8 * k);
+      }
       if (x == w) return true;
     }
     return false;
